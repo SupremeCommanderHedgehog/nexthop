@@ -12,6 +12,19 @@ for running as a service or in CI pipelines.
 
 ---
 
+## Download
+
+Installers for every version are attached to its
+[GitHub release](https://github.com/SupremeCommanderHedgehog/nexthop/releases/latest):
+
+| Platform | Files |
+|----------|-------|
+| Windows (x64) | `nexthop_<version>_x64-setup.exe` or `nexthop_<version>_x64_en-US.msi` |
+| macOS (Apple Silicon + Intel) | `nexthop_<version>_universal.dmg` |
+| Linux (x86_64) | `.deb` (Debian/Ubuntu), `.rpm` (Fedora/RHEL), or `.AppImage` (any distro) |
+
+---
+
 ## Features
 
 - **Cross-protocol forwarding** — receive on TCP and forward to UDP, or vice versa

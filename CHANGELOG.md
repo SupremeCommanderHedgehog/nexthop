@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 While `nexthop` is pre-1.0, **minor** version bumps may include breaking changes;
 **patch** version bumps are backwards-compatible only.
 
+## [0.6.5](https://github.com/SupremeCommanderHedgehog/nexthop/compare/v0.6.4...v0.6.5) (2026-12-06)
+
+
+### Bug Fixes
+
+* **deps:** bump url, cookie and pin-project-lite for advisories ([9644731](https://github.com/SupremeCommanderHedgehog/nexthop/commit/9644731a9bf0454663614eae662b1a9f32fe8f63))
+* **deps:** bump url, cookie and pin-project-lite for advisories ([df68172](https://github.com/SupremeCommanderHedgehog/nexthop/commit/df68172583ada4810c2893bcf7057d8ab809378c))
+
 ## [0.6.4](https://github.com/SupremeCommanderHedgehog/nexthop/compare/v0.6.3...v0.6.4) (2026-10-02)
 
 

@@ -21,12 +21,24 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  actions: write # dispatch release.yml when a release is cut
 
 jobs:
   release-please:
     runs-on: ubuntu-latest
     steps:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
+        id: release
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+      # Tags pushed with GITHUB_TOKEN don't trigger other workflows, so
+      # release.yml's `push: tags` never fires for release-please tags.
+      # workflow_dispatch is exempt from that rule, so start the build here.
+      - name: Build release binaries
+        if: ${{ steps.release.outputs.release_created }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.release.outputs.tag_name }}
+        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" -f tag="$TAG"

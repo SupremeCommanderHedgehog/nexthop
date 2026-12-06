@@ -1,13 +1,13 @@
 name: Release
 
-# Build and attach platform binaries when a vX.Y.Z tag is pushed.
-# Triggered automatically by the release commit pattern documented in
-# scripts/bump-version.ps1 ("git push origin master --tags").
+# Build and attach platform binaries for a release, then trim the oldest
+# releases' packages if total release storage is over budget.
 #
-# The matching GitHub release is created by the maintainer via
-# `gh release create vX.Y.Z` immediately after the tag push.  If the
-# release doesn't exist yet when this workflow runs, tauri-action
-# creates it.  Either way, the binaries land on the same release page.
+# release-please.yml dispatches this workflow with the new tag whenever it
+# cuts a release (its GITHUB_TOKEN tag push can't trigger `push: tags`).
+# A manually pushed vX.Y.Z tag still triggers it directly, and
+# `gh workflow run release.yml -f tag=vX.Y.Z` rebuilds an existing release.
+# If the release doesn't exist yet, tauri-action creates it.
 
 on:
   push:
@@ -135,3 +135,29 @@ jobs:
             "nexthop-${TAG}.spdx.json" \
             "nexthop-${TAG}.cdx.json" \
             --clobber
+
+  # Keep release storage bounded: once all release assets together exceed
+  # RELEASE_ASSET_BUDGET_MB (repo variable, default 2048), delete installer
+  # packages from the oldest releases first. The newest
+  # RELEASE_KEEP_LATEST releases (default 3) and every SBOM are kept.
+  trim:
+    name: Trim old release packages
+    runs-on: ubuntu-latest
+    needs: [build, sbom]
+    permissions:
+      contents: write
+    concurrency:
+      group: release-trim
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: scripts/trim-release-assets.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Trim oldest release packages over budget
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUDGET_MB: ${{ vars.RELEASE_ASSET_BUDGET_MB || '2048' }}
+          KEEP_LATEST: ${{ vars.RELEASE_KEEP_LATEST || '3' }}
+        run: bash scripts/trim-release-assets.sh

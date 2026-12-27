@@ -6,7 +6,7 @@
 //! The supervisor unit tests in `relay.rs` cover the diff and per-entry
 //! atomic updates; these subprocess tests close the loop by exercising
 //! the real stack: source bind → fan-out → destination delivery, plus
-//! the notify-driven config watcher that triggers `apply_hot_reload`.
+//! the polling config watcher that triggers `apply_hot_reload`.
 //!
 //! Both tests are cross-platform: they bind only to `127.0.0.1` and use
 //! the headless binary with stdout/stderr captured for diagnostics on
@@ -49,9 +49,6 @@ address = "127.0.0.1:{source_port}"
     }
     let mut f = std::fs::File::create(path).expect("create config");
     f.write_all(cfg.as_bytes()).expect("write config");
-    // notify on Windows in particular sometimes coalesces back-to-back
-    // writes if we don't flush + close explicitly here.
-    drop(f);
 }
 
 fn spawn_relay(config_path: &std::path::Path) -> Child {
@@ -141,8 +138,8 @@ fn hot_reload_add_destination_delivers_packets_to_both() {
         "dest_b should not yet exist"
     );
 
-    // Hot-reload: add dest_b. The relay's notify watcher has a 200 ms
-    // debounce; we wait considerably longer to absorb FS event jitter.
+    // Hot-reload: add dest_b. The relay polls the file every 500 ms
+    // and debounces for 200 ms; the rest is slack for slow runners.
     write_config(&config_path, source_port, &[port_a, port_b]);
     std::thread::sleep(Duration::from_millis(1500));
 

@@ -190,9 +190,6 @@ address = "{}"
 
     let mut f = std::fs::File::create(path).expect("create config");
     f.write_all(out.as_bytes()).expect("write config");
-    // On Windows in particular notify can coalesce back-to-back writes
-    // if we don't flush + close explicitly here.
-    drop(f);
 }
 
 /// Spawn the headless relay binary. Stdout / stderr are piped so they
@@ -293,7 +290,7 @@ pub fn connect_tcp_when_ready(port: u16) -> TcpStream {
     }
 }
 
-/// Wait window after rewriting the config file. The relay's `notify`
-/// watcher has a 200 ms debounce; we leave plenty of slack for FS
-/// event jitter and the apply_hot_reload async work.
+/// Wait window after rewriting the config file. The relay polls it every
+/// 500 ms and debounces for 200 ms; the rest is slack for slow runners
+/// and the apply_hot_reload async work.
 pub const HOT_RELOAD_DELAY: Duration = Duration::from_millis(1500);

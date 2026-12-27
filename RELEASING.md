@@ -23,9 +23,8 @@ updates (or opens, if it does not yet exist) a single release PR with:
 
 - a new `CHANGELOG.md` section assembled from the Conventional
   Commit subjects since the last tag,
-- version bumps in `package.json`, `package-lock.json`,
-  `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and the
-  `nexthop` entry in `Cargo.lock` and `src-tauri/fuzz/Cargo.lock`,
+- version bumps in `src-tauri/Cargo.toml` and the `nexthop` entry in
+  `Cargo.lock` and `src-tauri/fuzz/Cargo.lock`,
 - a new entry in `.release-please-manifest.json`.
 
 The PR is titled `chore(main): release <version>`. The version is
@@ -56,10 +55,8 @@ re-run on the new SHA.
 - `CHANGELOG.md` — does the auto-assembled section match what you
   expect? Reorder or rewrite freely if a commit subject reads badly in
   release-note context.
-- Version files — sanity-check that all six (`package.json`,
-  `package-lock.json`, `src-tauri/Cargo.toml`,
-  `src-tauri/tauri.conf.json`, `Cargo.lock`,
-  `src-tauri/fuzz/Cargo.lock`) moved to the same number.
+- Version files — sanity-check that all three (`src-tauri/Cargo.toml`,
+  `Cargo.lock`, `src-tauri/fuzz/Cargo.lock`) moved to the same number.
 - Any other diff lines — release-please occasionally touches its own
   manifest; nothing else should appear.
 
@@ -70,17 +67,17 @@ signed tip commit. release-please will reach into `master`'s new
 state on its next run, see the tag it just produced, and start a
 fresh release PR for the next cycle.
 
-### 5. Publish the GitHub release
+### 5. Check the release
 
-release-please tags the merge commit as `v<version>` and creates a
-draft GitHub release with the CHANGELOG section as the body. Either:
+release-please tags the merge commit as `v<version>`, publishes the
+GitHub release with the CHANGELOG section as its body, and starts
+`release.yml`. That builds one zip per platform and attaches them with
+their `SHA256SUMS` and the SBOMs. Check that the run succeeded and that
+all six files are there; `gh workflow run release.yml -f tag=v<version>`
+repeats it.
 
-- Open the draft release in the GitHub UI and click **Publish**, or
-- `gh release edit v<version> --draft=false`.
-
-The existing `release.yml` build matrix will pick up the published
-tag and attach platform binaries + SBOMs the same way it did before
-release-please.
+To try the packaging without publishing anything, run the workflow
+without a tag: `gh workflow run release.yml --ref <branch>`.
 
 ---
 
@@ -115,8 +112,7 @@ After an emergency release:
 ## Adding a new version-tracked file
 
 If a future change introduces another file that needs to track the
-project version (a Tauri sidecar binary's `package.json`, a new
-crate, etc.):
+project version (a new crate, for example):
 
 1. Add the path to `release-please-config.json#packages.".".extra-files`,
    either as a string (if the file is a JSON document with a

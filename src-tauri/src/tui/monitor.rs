@@ -213,7 +213,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_match_the_gui() {
+    fn formats_values() {
         assert_eq!(fmt_bytes(999), "999 B");
         assert_eq!(fmt_bytes(1_500), "1.50 KB");
         assert_eq!(fmt_bytes(2_000_000), "2.00 MB");

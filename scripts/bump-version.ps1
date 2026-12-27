@@ -1,12 +1,11 @@
 #Requires -Version 7
 <#
 .SYNOPSIS
-    Bumps the nexthop version across all manifests.
+    Bumps the nexthop version in the manifest and lockfiles.
 
 .DESCRIPTION
-    Updates package.json, src-tauri/Cargo.toml, and src-tauri/tauri.conf.json
-    to the supplied version, then refreshes Cargo.lock and package-lock.json
-    so the lockfiles stay in sync.
+    Updates src-tauri/Cargo.toml to the supplied version, then refreshes
+    both Cargo.lock files so they stay in sync.
 
     Run from the repo root.
 
@@ -30,13 +29,9 @@ if ($Version -notmatch $SemverPattern) {
 }
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$PackageJson    = Join-Path $RepoRoot 'package.json'
-$CargoToml      = Join-Path $RepoRoot 'src-tauri/Cargo.toml'
-$TauriConfJson  = Join-Path $RepoRoot 'src-tauri/tauri.conf.json'
+$CargoToml = Join-Path $RepoRoot 'src-tauri/Cargo.toml'
 
-foreach ($f in @($PackageJson, $CargoToml, $TauriConfJson)) {
-    if (-not (Test-Path $f)) { throw "Missing manifest: $f" }
-}
+if (-not (Test-Path $CargoToml)) { throw "Missing manifest: $CargoToml" }
 
 function Update-FirstMatch {
     param(
@@ -61,26 +56,14 @@ function Update-FirstMatch {
 Write-Host "Bumping nexthop to $Version"
 Write-Host ""
 
-Write-Host "package.json"
-Update-FirstMatch -Path $PackageJson `
-    -Pattern '("version"\s*:\s*")[^"]+(")' `
-    -Replacement "`${1}$Version`${2}" `
-    -Label 'version'
-
 Write-Host "src-tauri/Cargo.toml"
 Update-FirstMatch -Path $CargoToml `
     -Pattern '(?m)^(version\s*=\s*")[^"]+(")' `
     -Replacement "`${1}$Version`${2}" `
     -Label 'version'
 
-Write-Host "src-tauri/tauri.conf.json"
-Update-FirstMatch -Path $TauriConfJson `
-    -Pattern '("version"\s*:\s*")[^"]+(")' `
-    -Replacement "`${1}$Version`${2}" `
-    -Label 'version'
-
 Write-Host ""
-Write-Host "Refreshing Cargo.lock"
+Write-Host "Refreshing the Cargo.lock files"
 Push-Location $RepoRoot
 try {
     # `cargo metadata` rewrites Cargo.lock to match the workspace manifests
@@ -88,18 +71,10 @@ try {
     # keeps the bump surgical (workspace-member version only). Use
     # `cargo update --workspace` in a separate, explicit commit when you
     # actually want to refresh transitives.
-    & cargo metadata --format-version 1 --quiet | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed with exit code $LASTEXITCODE" }
-} finally {
-    Pop-Location
-}
-
-Write-Host ""
-Write-Host "Refreshing package-lock.json"
-Push-Location $RepoRoot
-try {
-    & npm install --package-lock-only 2>&1 | ForEach-Object { "  $_" }
-    if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE" }
+    foreach ($manifest in 'Cargo.toml', 'src-tauri/fuzz/Cargo.toml') {
+        & cargo metadata --format-version 1 --quiet --manifest-path $manifest | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed with exit code $LASTEXITCODE" }
+    }
 } finally {
     Pop-Location
 }

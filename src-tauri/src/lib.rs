@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026-present Patrick S Connallon
 
-#[cfg(any(feature = "gui", feature = "tui"))]
+#[cfg(feature = "tui")]
 mod addresses;
-#[cfg(feature = "gui")]
-mod app_state;
-#[cfg(feature = "gui")]
-mod commands;
 pub mod config;
-#[cfg(any(feature = "gui", feature = "tui"))]
+#[cfg(feature = "tui")]
 mod controller;
 pub mod error;
 pub mod form;
-#[cfg(any(feature = "gui", feature = "tui"))]
+#[cfg(feature = "tui")]
 mod prefs;
 mod rate_limiter;
 mod relay;
@@ -36,32 +32,25 @@ pub enum LogFormat {
 #[derive(Parser, Debug)]
 #[command(version, about)]
 struct Cli {
-    /// Path to the TOML configuration file.
-    #[arg(short, long, default_value = DEFAULT_CONFIG)]
-    config: String,
+    /// Path to the TOML configuration file. Default: nexthop.toml in the
+    /// current folder with --no-gui, otherwise in your user data folder.
+    #[arg(short, long)]
+    config: Option<String>,
 
-    /// Log output format.
+    /// Log output format, with --no-gui.
     #[arg(long, value_enum, default_value_t = LogFormat::Text)]
     log_format: LogFormat,
 
-    /// Disable the GUI and run in headless / command-line mode.
+    /// Run the relay without the terminal interface, for services and scripts.
     #[arg(long)]
     no_gui: bool,
 
-    /// Run the interactive terminal interface instead of the GUI.
+    /// Run the terminal interface. This is the default.
     #[arg(long, conflicts_with = "no_gui")]
     tui: bool,
 }
 
 const DEFAULT_CONFIG: &str = "nexthop.toml";
-
-impl Cli {
-    /// The config path the user asked for, if they gave one.
-    #[cfg(any(feature = "gui", feature = "tui"))]
-    fn explicit_config(&self) -> Option<std::path::PathBuf> {
-        (self.config != DEFAULT_CONFIG).then(|| self.config.clone().into())
-    }
-}
 
 pub fn run() {
     let cli = Cli::parse();
@@ -69,22 +58,12 @@ pub fn run() {
         run_headless(cli);
         return;
     }
-    if cli.tui {
-        #[cfg(feature = "tui")]
-        std::process::exit(tui::run(cli.explicit_config()));
-        #[cfg(not(feature = "tui"))]
-        {
-            eprintln!("fatal: this build was compiled without the `tui` feature");
-            std::process::exit(2);
-        }
-    }
-    #[cfg(feature = "gui")]
-    run_tauri(cli);
-    #[cfg(not(feature = "gui"))]
+    #[cfg(feature = "tui")]
+    std::process::exit(tui::run(cli.config.map(Into::into)));
+    #[cfg(not(feature = "tui"))]
     {
         eprintln!(
-            "fatal: this build was compiled without the `gui` feature; pass --no-gui to run \
-             the relay in headless mode"
+            "fatal: this build has no terminal interface; pass --no-gui to run the relay without one"
         );
         std::process::exit(2);
     }
@@ -103,7 +82,8 @@ fn log_level_setter(
 }
 
 fn run_headless(cli: Cli) {
-    let cfg = match config::RelayConfig::from_file(&cli.config) {
+    let config_path = cli.config.unwrap_or_else(|| DEFAULT_CONFIG.into());
+    let cfg = match config::RelayConfig::from_file(&config_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("fatal: {e}");
@@ -137,63 +117,9 @@ fn run_headless(cli: Cli) {
         .build()
         .expect("failed to build tokio runtime");
 
-    let relay = relay::Relay::with_log_setter(cfg, cli.config, log_setter);
+    let relay = relay::Relay::with_log_setter(cfg, config_path, log_setter);
     if let Err(e) = rt.block_on(relay.run()) {
         tracing::error!(error = %e, "relay terminated with error");
         std::process::exit(1);
     }
-}
-
-#[cfg(feature = "gui")]
-fn run_tauri(cli: Cli) {
-    use app_state::AppState;
-    use tauri::Manager;
-
-    let explicit_config = cli.explicit_config();
-
-    // GUI mode has no log output, so this cannot be a log line. The
-    // window shows a notice as well.
-    eprintln!(
-        "warning: the desktop GUI is deprecated and may be removed as early as 0.8.0; \
-         use the terminal interface instead: nexthop --tui"
-    );
-
-    tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![
-            commands::get_config,
-            commands::save_config,
-            commands::start_relay,
-            commands::stop_relay,
-            commands::get_relay_status,
-            commands::get_stats,
-            commands::get_local_ips,
-            commands::get_broadcast_ips,
-            commands::get_prefs,
-            commands::save_prefs,
-        ])
-        .setup(move |app| {
-            let config_path = match explicit_config {
-                Some(ref p) => p.clone(),
-                None => {
-                    let data_dir = app.path().app_data_dir()?;
-                    std::fs::create_dir_all(&data_dir)?;
-                    data_dir.join("nexthop.toml")
-                }
-            };
-            let prefs_path = config_path
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."))
-                .join("preferences.toml");
-            app.manage(AppState {
-                controller: controller::RelayController::new(config_path),
-                prefs_path,
-            });
-            #[cfg(debug_assertions)]
-            if let Some(window) = app.get_webview_window("main") {
-                window.open_devtools();
-            }
-            Ok(())
-        })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
 }

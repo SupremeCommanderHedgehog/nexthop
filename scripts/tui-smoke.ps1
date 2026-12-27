@@ -1,6 +1,6 @@
-# Drives `nexthop.exe --tui` in a console window of its own: reads the
-# screen, starts the relay, and quits. Used by CI, because release builds
-# with the GUI have no console and must open one themselves.
+# Drives the terminal interface in a console window of its own: reads the
+# screen, starts the relay, and quits. The Windows counterpart of
+# `src-tauri/tests/tui_terminal.rs`.
 #
 #   pwsh scripts/tui-smoke.ps1 -Exe target\release\nexthop.exe -Log smoke.log
 #
@@ -110,7 +110,7 @@ mode = "client"
 address = "127.0.0.1:9"
 "@ | Set-Content $config
 
-$process = Start-Process $Exe -ArgumentList "--tui", "--config", "`"$config`"" -PassThru
+$process = Start-Process $Exe -ArgumentList "--config", "`"$config`"" -PassThru
 $null = $process.Handle # keeps the exit code available after it ends
 
 function Wait-ForText($text) {

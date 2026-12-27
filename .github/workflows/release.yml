@@ -1,13 +1,15 @@
 name: Release
 
-# Build and attach platform binaries for a release, then trim the oldest
-# releases' packages if total release storage is over budget.
+# Build one zip per platform and attach them to a release with their
+# checksums, then trim the oldest releases' packages if total release
+# storage is over budget.
 #
 # release-please.yml dispatches this workflow with the new tag whenever it
 # cuts a release (its GITHUB_TOKEN tag push can't trigger `push: tags`).
 # A manually pushed vX.Y.Z tag still triggers it directly, and
 # `gh workflow run release.yml -f tag=vX.Y.Z` rebuilds an existing release.
-# If the release doesn't exist yet, tauri-action creates it.
+# Without a tag it is a trial run: the zips are built and checked, but not
+# published.
 
 on:
   push:
@@ -16,81 +18,102 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build (e.g. v0.2.2)"
-        required: true
+        description: "Existing tag to build (e.g. v0.8.0). Empty: trial run, nothing is published"
+        required: false
+        default: ""
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
 
 jobs:
   build:
-    name: build (${{ matrix.platform.name }})
+    name: build (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
-        platform:
+        include:
           - name: linux-x86_64
-            os: ubuntu-latest
-            rust-target: x86_64-unknown-linux-gnu
-            tauri-args: ""
+            os: ubuntu-22.04 # its older glibc sets the oldest Linux we run on
+            targets: x86_64-unknown-linux-gnu
           - name: windows-x86_64
             os: windows-latest
-            rust-target: x86_64-pc-windows-msvc
-            tauri-args: ""
+            targets: x86_64-pc-windows-msvc
           - name: macos-universal
             os: macos-latest
-            rust-target: universal-apple-darwin
-            tauri-args: "--target universal-apple-darwin"
-
-    runs-on: ${{ matrix.platform.os }}
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: "20"
-          cache: npm
+          ref: ${{ env.TAG || github.ref }}
 
       # SHA-pinned, so the toolchain can no longer be inferred from the ref
       # name (@stable) — it must be named explicitly.
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           toolchain: stable
-          targets: ${{ matrix.platform.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.platform.rust-target }}
-
-      - name: Install Linux dependencies (Tauri)
-        if: matrix.platform.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf
+      - run: rustup target add ${{ matrix.targets }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: ". -> target"
-          key: release-${{ matrix.platform.name }}
+          key: release-${{ matrix.name }}
 
-      - name: Install frontend dependencies
-        run: npm ci
+      - name: Build and zip
+        run: scripts/package.sh "${TAG:-trial}-${{ matrix.name }}" ${{ matrix.targets }}
 
-      - name: Build + bundle (tauri-action)
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Drive the zipped program in a console
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem -Recurse target/package/check -Filter nexthop.exe).FullName
+          pwsh scripts/tui-smoke.ps1 -Exe $exe -Log smoke.log
+          $code = $LASTEXITCODE
+          Get-Content smoke.log
+          if ($code -ne 0 -or -not (Select-String -Quiet "smoke test passed" smoke.log)) { exit 1 }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          tagName: ${{ github.event.inputs.tag || github.ref_name }}
-          releaseName: "${{ github.event.inputs.tag || github.ref_name }}"
-          releaseBody: "Binaries built by the Release workflow. See [CHANGELOG.md](https://github.com/SupremeCommanderHedgehog/nexthop/blob/master/CHANGELOG.md) for the release notes."
-          releaseDraft: false
-          prerelease: false
-          includeUpdaterJson: false
-          args: ${{ matrix.platform.tauri-args }}
+          name: package-${{ matrix.name }}
+          path: target/package/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job that writes the zips to the release, so a failed build on
+  # one platform publishes nothing.
+  publish:
+    name: publish
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      actions: read # download the zips from this run
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Collect the zips
+        run: |
+          gh run download "$GITHUB_RUN_ID" --pattern 'package-*' --dir packages
+          mkdir release
+          mv packages/*/*.zip release/
+          cd release
+          test "$(ls | wc -l)" -eq 3
+          sha256sum *.zip | tee SHA256SUMS
+
+      - name: Attach to the release
+        if: env.TAG != ''
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes "See CHANGELOG.md."
+          gh release upload "$TAG" release/* --clobber
 
   # SBOMs are generated once (the dep tree is the same across platforms)
   # and attached to the release alongside the binaries. Runs after `build`
@@ -98,20 +121,20 @@ jobs:
   sbom:
     name: SBOM
     runs-on: ubuntu-latest
-    needs: build
+    needs: publish
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ env.TAG || github.ref }}
 
       - name: Generate SPDX SBOM (anchore/syft)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: .
           format: spdx-json
-          output-file: nexthop-${{ github.event.inputs.tag || github.ref_name }}.spdx.json
+          output-file: nexthop-${{ env.TAG || 'trial' }}.spdx.json
           # anchore's `upload-release-assets` is a no-op outside `release:`
           # events, so we upload from a follow-up step instead.
           upload-release-assets: false
@@ -122,14 +145,14 @@ jobs:
         with:
           path: .
           format: cyclonedx-json
-          output-file: nexthop-${{ github.event.inputs.tag || github.ref_name }}.cdx.json
+          output-file: nexthop-${{ env.TAG || 'trial' }}.cdx.json
           upload-release-assets: false
           upload-artifact: false
 
       - name: Attach SBOMs to release
+        if: env.TAG != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           gh release upload "$TAG" \
             "nexthop-${TAG}.spdx.json" \
@@ -137,13 +160,14 @@ jobs:
             --clobber
 
   # Keep release storage bounded: once all release assets together exceed
-  # RELEASE_ASSET_BUDGET_MB (repo variable, default 2048), delete installer
-  # packages from the oldest releases first. The newest
+  # RELEASE_ASSET_BUDGET_MB (repo variable, default 2048), delete the
+  # packages of the oldest releases first. The newest
   # RELEASE_KEEP_LATEST releases (default 3) and every SBOM are kept.
   trim:
     name: Trim old release packages
     runs-on: ubuntu-latest
-    needs: [build, sbom]
+    needs: [publish, sbom]
+    if: github.event_name == 'push' || inputs.tag != ''
     permissions:
       contents: write
     concurrency:

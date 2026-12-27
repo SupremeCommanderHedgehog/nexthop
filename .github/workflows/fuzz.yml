@@ -56,11 +56,6 @@ jobs:
         with:
           toolchain: nightly
 
-      # No need for Tauri Linux deps or the frontend build here: the
-      # fuzz crate depends on nexthop_lib with `default-features =
-      # false`, which drops Tauri (and `tauri::generate_context!`,
-      # which would otherwise demand a built `dist/` at compile time).
-
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: "src-tauri/fuzz -> target"

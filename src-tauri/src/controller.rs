@@ -10,13 +10,11 @@ use crate::config::{self, RelayConfig};
 use crate::form;
 use crate::relay::{noop_log_setter, LiveStats, LogLevelSetter, Relay};
 use crate::stats::StatsSnapshot;
-use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 
 /// One consistent reading of every endpoint's counters.
-#[derive(Serialize)]
 pub struct StatsPayload {
     pub source: StatsSnapshot,
     pub destinations: Vec<StatsSnapshot>,
@@ -84,13 +82,11 @@ impl RelayController {
 
     /// Apply each run's configured log level, and later changes to it,
     /// through `setter`.
-    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn with_log_setter(mut self, setter: LogLevelSetter) -> Self {
         self.log_setter = setter;
         self
     }
 
-    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn config_path(&self) -> &std::path::Path {
         &self.config_path
     }
@@ -106,7 +102,6 @@ impl RelayController {
 
     /// What saving would destroy in the current file, if anything:
     /// comments, or contents that could not be read as a config.
-    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn loss_on_save(&self) -> Option<&'static str> {
         if !self.config_path.exists() {
             None
@@ -187,7 +182,7 @@ impl RelayController {
     }
 
     /// Id of the current run, or `None` when stopped.
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    #[cfg(test)]
     pub fn run_id(&self) -> Option<String> {
         lock(&self.run).as_ref().map(|r| r.id.clone())
     }

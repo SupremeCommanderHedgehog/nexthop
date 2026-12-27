@@ -79,7 +79,12 @@ for background.
 
 ## Running
 
-### GUI mode (default)
+### GUI mode (default, deprecated)
+
+> The desktop GUI is deprecated and will be removed in a later release. Use the
+> [terminal interface](#terminal-interface) instead: it opens the same config file and
+> covers every setting. After the removal, downloads will be zip files instead of
+> installers.
 
 ```sh
 nexthop --config nexthop.toml
@@ -88,7 +93,7 @@ nexthop --config nexthop.toml
 Opens the desktop window. The **Configuration** tab loads the config file and lets
 you start/stop the relay. The **Monitoring** tab shows live per-endpoint statistics.
 
-### Terminal interface (preview)
+### Terminal interface
 
 ```sh
 nexthop --tui
@@ -96,7 +101,7 @@ nexthop --tui
 
 Edits the configuration, starts and stops the relay, and shows live statistics and
 logs in the terminal.
-It is being built up to replace the desktop GUI
+It replaces the desktop GUI
 ([#242](https://github.com/SupremeCommanderHedgehog/nexthop/issues/242)); see
 [MANUAL.md](MANUAL.md#terminal-interface) for the keys.
 

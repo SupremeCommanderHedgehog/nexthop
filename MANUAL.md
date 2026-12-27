@@ -51,6 +51,9 @@ environment variable, which takes precedence).
 
 ## Graphical interface
 
+> **Deprecated.** The GUI will be removed in a later release. The
+> [terminal interface](#terminal-interface) replaces it.
+
 By default nexthop opens a native GUI window. The GUI has three tabs accessible from
 the top bar:
 
@@ -101,8 +104,8 @@ file. The file is created automatically on first save.
 
 ## Terminal interface
 
-`nexthop --tui` runs an interactive interface in the terminal. It is a preview that
-will replace the desktop GUI. Without `--config` it uses the same config file as the
+`nexthop --tui` runs an interactive interface in the terminal and
+replaces the desktop GUI. Without `--config` it uses the same config file as the
 GUI, whose path is shown at the top of the screen:
 
 | OS | Default config file |

@@ -17,10 +17,12 @@ use crate::transport;
 use arc_swap::ArcSwap;
 use bytes::Bytes;
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::task::Poll;
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch, Mutex};
@@ -549,7 +551,21 @@ async fn send_to_all(channels: &LiveChannels, data: Bytes) {
     }
     // Drive all Block sends concurrently so one slow destination can't
     // starve others with DropNewest policy.
-    futures::future::join_all(block_sends).await;
+    drive_all(block_sends).await;
+}
+
+/// Poll every future concurrently until all of them have finished.
+async fn drive_all<F: Future>(futures: Vec<F>) {
+    let mut pending: Vec<_> = futures.into_iter().map(Box::pin).collect();
+    std::future::poll_fn(|cx| {
+        pending.retain_mut(|f| f.as_mut().poll(cx).is_pending());
+        if pending.is_empty() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -800,63 +816,65 @@ pub(crate) struct HotReloadCtx {
     pub log_setter: LogLevelSetter,
 }
 
+/// How often the config file is checked for changes.
+const CONFIG_POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Wait after a change before reading the file: editors often write in
+/// multiple rapid flushes.
+const CONFIG_DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// Modified time and size of the config file, or `None` while it cannot
+/// be read. A change in either means the file was saved.
+fn config_fingerprint(path: &str) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Poll the config file and hot-reload it when it changes. Polling the
+/// path, rather than watching the file itself, keeps working when the
+/// file is replaced by a rename.
 fn spawn_config_watcher(
     config_path: String,
     current_cfg: Arc<RwLock<RelayConfig>>,
     ctx: HotReloadCtx,
     mut shutdown: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
-    use notify::{RecursiveMode, Watcher};
+    let mut applied = config_fingerprint(&config_path);
 
     tokio::spawn(async move {
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
-
-        let mut watcher =
-            match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                if let Ok(event) = res {
-                    use notify::EventKind;
-                    if matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
-                        let _ = tx.try_send(());
-                    }
-                }
-            }) {
-                Ok(w) => w,
-                Err(e) => {
-                    warn!(error = %e, "config watcher init failed, hot-reload disabled");
-                    return;
-                }
-            };
-
-        if let Err(e) = watcher.watch(
-            std::path::Path::new(&config_path),
-            RecursiveMode::NonRecursive,
-        ) {
-            warn!(path = %config_path, error = %e, "cannot watch config file, hot-reload disabled");
-            return;
-        }
-
         info!(path = %config_path, "config hot-reload active");
 
         loop {
             tokio::select! {
-                Some(()) = rx.recv() => {
-                    // Debounce: editors often write files in multiple rapid flushes.
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                    while rx.try_recv().is_ok() {}
-
-                    match crate::config::RelayConfig::from_file(&config_path) {
-                        Ok(new_cfg) => {
-                            let old = current_cfg
-                                .read()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .clone();
-                            apply_hot_reload(&old, &new_cfg, &ctx).await;
-                            *current_cfg.write().unwrap_or_else(|p| p.into_inner()) = new_cfg;
-                        }
-                        Err(e) => warn!(error = %e, "config reload failed, keeping current settings"),
-                    }
-                }
+                _ = tokio::time::sleep(CONFIG_POLL_INTERVAL) => {}
                 _ = shutdown.changed() => return,
+            }
+
+            // A missing file is not a change: keep the current settings
+            // until it reappears.
+            let seen = config_fingerprint(&config_path);
+            if seen.is_none() || seen == applied {
+                continue;
+            }
+
+            tokio::time::sleep(CONFIG_DEBOUNCE).await;
+            // Taken before the read, so a save that lands during or after
+            // it is picked up by the next poll.
+            let Some(latest) = config_fingerprint(&config_path) else {
+                continue;
+            };
+            applied = Some(latest);
+
+            match crate::config::RelayConfig::from_file(&config_path) {
+                Ok(new_cfg) => {
+                    let old = current_cfg
+                        .read()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .clone();
+                    apply_hot_reload(&old, &new_cfg, &ctx).await;
+                    *current_cfg.write().unwrap_or_else(|p| p.into_inner()) = new_cfg;
+                }
+                Err(e) => warn!(error = %e, "config reload failed, keeping current settings"),
             }
         }
     })
@@ -1751,6 +1769,43 @@ address  = "127.0.0.1:0"
         let received = rx.recv().await.unwrap();
         assert_eq!(received, data);
         assert_eq!(stats.dropped_messages.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn send_to_all_full_block_dest_does_not_stall_others() {
+        let make = |capacity: usize, name: &str| {
+            let (tx, rx) = mpsc::channel::<Bytes>(capacity);
+            let ch = DestChannel {
+                tx,
+                name: name.to_string(),
+                stats: Arc::new(Stats::new(name, "", "")),
+                runtime: test_runtime(OverflowPolicy::Block),
+            };
+            (ch, rx)
+        };
+        // The full destination comes first, so sequential sends would
+        // never reach the second one.
+        let (full, mut full_rx) = make(1, "full");
+        full.tx.try_send(Bytes::from("fill")).unwrap();
+        let (open, mut open_rx) = make(4, "open");
+        let channels = wrap_channels(vec![full, open]);
+
+        let send = tokio::spawn(async move {
+            send_to_all(&channels, Bytes::from("data")).await;
+        });
+        let got = tokio::time::timeout(Duration::from_secs(5), open_rx.recv())
+            .await
+            .expect("open destination was stalled by the full one");
+        assert_eq!(got.unwrap(), Bytes::from("data"));
+        assert!(!send.is_finished(), "must wait for the full destination");
+
+        // Freeing a slot lets the blocked send, and the call, finish.
+        assert_eq!(full_rx.recv().await.unwrap(), Bytes::from("fill"));
+        assert_eq!(full_rx.recv().await.unwrap(), Bytes::from("data"));
+        tokio::time::timeout(Duration::from_secs(5), send)
+            .await
+            .expect("send_to_all did not finish")
+            .unwrap();
     }
 
     #[tokio::test]

@@ -10,8 +10,8 @@
 //!    (small burst, low rate). Send a burst, time how long the dest
 //!    socket needs to drain it.
 //! 2. Rewrite the config to remove the rate limit entirely. Wait for
-//!    the notify watcher to pick up the change (~200 ms debounce,
-//!    plus slack). Send the same burst again and time the drain.
+//!    the config poll to pick up the change (500 ms poll, 200 ms
+//!    debounce, plus slack). Send the same burst again and time the drain.
 //!
 //! Under a correct hot-reload, phase 2's drain is substantially
 //! faster than phase 1's. If hot-reload were broken (the old limiter
@@ -59,8 +59,8 @@ fn hot_reload_of_rate_limit_changes_throughput() {
     let phase1 = run_burst_and_time(&dest_sock, source_port);
 
     // Phase 2: drop the per-destination rate limit. Wait for the
-    // watcher to debounce + reload. We deliberately overshoot the
-    // debounce (200 ms) to leave room for FS event jitter.
+    // next poll to debounce + reload. HOT_RELOAD_DELAY deliberately
+    // overshoots both to leave room for slow runners.
     write_config_with_dest_rate(&config_path, source_port, dest_port, None);
     std::thread::sleep(HOT_RELOAD_DELAY);
 

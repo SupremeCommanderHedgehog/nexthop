@@ -440,7 +440,8 @@ queue in its internal channel; when that channel fills, the destination's
 
 ## Hot reload
 
-The relay watches the config file for changes. When a modification is detected the
+The relay checks the config file for changes twice a second, so a save takes effect within
+about a second, whether the file is edited in place or replaced. When a modification is detected the
 following fields take effect immediately **without restarting** any tasks; everything
 else logs a targeted warning naming what needs a restart.
 

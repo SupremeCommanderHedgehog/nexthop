@@ -151,13 +151,32 @@ fn restore_terminal() {
 /// terminal interface has to open its own.
 #[cfg(all(windows, not(debug_assertions), feature = "gui"))]
 fn open_console() {
+    use std::os::windows::io::IntoRawHandle;
+
     #[link(name = "kernel32")]
     extern "system" {
         fn AllocConsole() -> i32;
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
     }
-    // SAFETY: takes no arguments. It fails harmlessly when the process
+    const STDIN: u32 = -10i32 as u32;
+    const STDOUT: u32 = -11i32 as u32;
+    const STDERR: u32 = -12i32 as u32;
+
+    // SAFETY: takes no arguments, and fails harmlessly when the process
     // already has a console.
-    unsafe {
-        AllocConsole();
+    if unsafe { AllocConsole() } == 0 {
+        return;
+    }
+    // Handles inherited from the parent still point elsewhere.
+    for (which, name) in [(STDIN, "CONIN$"), (STDOUT, "CONOUT$"), (STDERR, "CONOUT$")] {
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(name);
+        if let Ok(console) = opened {
+            // SAFETY: the handle is valid, and stays open for the rest of
+            // the program because into_raw_handle gives up ownership.
+            unsafe { SetStdHandle(which, console.into_raw_handle().cast()) };
+        }
     }
 }

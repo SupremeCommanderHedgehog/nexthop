@@ -295,6 +295,12 @@ export default function ConfigTab({
         </div>
       </div>
 
+      <p className="text-sm text-amber-700 dark:text-amber-400">
+        This desktop app is deprecated and will be removed in a later release. The
+        terminal interface replaces it and uses the same configuration: run{" "}
+        <code>nexthop --tui</code>.
+      </p>
+
       {/* ── Data Source ── */}
       <section>
         <SectionHeader>Data Source</SectionHeader>

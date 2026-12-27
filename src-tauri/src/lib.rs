@@ -151,6 +151,13 @@ fn run_tauri(cli: Cli) {
 
     let explicit_config = cli.explicit_config();
 
+    // GUI mode has no log output, so this cannot be a log line. The
+    // window shows a notice as well.
+    eprintln!(
+        "warning: the desktop GUI is deprecated and may be removed as early as 0.8.0; \
+         use the terminal interface instead: nexthop --tui"
+    );
+
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             commands::get_config,

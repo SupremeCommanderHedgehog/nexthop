@@ -3,10 +3,12 @@
 
 //! Interface state, and how input and relay events change it.
 
+use super::config_form::{ConfigForm, Request};
 use super::log::{LogBuffer, LogPanel};
 use super::monitor::Monitor;
 use super::theme::Theme;
 use crate::controller::RelayController;
+use crate::form;
 use crate::prefs::Prefs;
 use ratatui::crossterm::event::{
     Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -46,11 +48,35 @@ enum LogView {
     Hidden,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Configuration,
+    Monitoring,
+    Preferences,
+}
+
+const TABS: [(Tab, &str); 3] = [
+    (Tab::Configuration, " F1 Configuration "),
+    (Tab::Monitoring, " F2 Monitoring "),
+    (Tab::Preferences, " F3 Preferences "),
+];
+
 /// What a mouse click on a part of the screen does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Show(Tab),
     StartStop,
     DismissStatus,
+    SetDark(bool),
+    SavePrefs,
+}
+
+/// A yes/no question, and what to do on yes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Confirm {
+    Quit,
+    Save,
+    Start,
 }
 
 struct Status {
@@ -65,12 +91,15 @@ pub struct App {
     phase: Phase,
     run_count: u64,
     run_id: String,
+    tab: Tab,
+    form: ConfigForm,
+    prefs: Prefs,
     theme: Theme,
     monitor: Monitor,
     log: LogPanel,
     log_view: LogView,
     status: Option<Status>,
-    confirming_quit: bool,
+    confirm: Option<(Confirm, String)>,
     quitting: bool,
     /// Skip the wait for a running relay to finish.
     quit_now: bool,
@@ -85,17 +114,19 @@ impl App {
         events: Sender<Event>,
         logs: LogBuffer,
     ) -> Self {
-        let prefs_path = controller.config_path().with_file_name("preferences.toml");
-        let (prefs, status) = match Prefs::load(&prefs_path.to_string_lossy()) {
-            Ok(prefs) => (prefs, None),
-            Err(text) => (
-                Prefs::default(),
-                Some(Status {
-                    text,
-                    is_error: true,
-                }),
-            ),
-        };
+        let mut problems = Vec::new();
+        let prefs = Prefs::load(&prefs_path(&controller)).unwrap_or_else(|e| {
+            problems.push(e);
+            Prefs::default()
+        });
+        let config = controller.load_config().unwrap_or_else(|e| {
+            problems.push(e);
+            form::default_config()
+        });
+        let status = (!problems.is_empty()).then(|| Status {
+            text: problems.join("; "),
+            is_error: true,
+        });
         Self {
             controller,
             runtime,
@@ -103,12 +134,15 @@ impl App {
             phase: Phase::Stopped,
             run_count: 0,
             run_id: String::new(),
+            tab: Tab::Configuration,
+            form: ConfigForm::new(config),
             theme: Theme::new(prefs.dark_mode),
+            prefs,
             monitor: Monitor::new(),
             log: LogPanel::new(logs),
             log_view: LogView::Panel,
             status,
-            confirming_quit: false,
+            confirm: None,
             quitting: false,
             quit_now: false,
             clickable: Vec::new(),
@@ -123,34 +157,111 @@ impl App {
 
     fn start_stop(&mut self) {
         match self.phase {
-            Phase::Stopped => self.start(),
+            Phase::Stopped => self.start(false),
             Phase::Running => self.stop(),
             Phase::Stopping => {}
         }
     }
 
-    fn start(&mut self) {
+    /// Start with what the form shows, saving it first if it was changed.
+    fn start(&mut self, confirmed: bool) {
+        if !self.form.is_dirty() {
+            // Pick up edits made to the file in the meantime.
+            match self.controller.load_config() {
+                Ok(config) => self.form.load(config),
+                Err(e) => return self.error(e),
+            }
+        } else if !confirmed && self.loss_needs_confirming(Confirm::Start) {
+            return;
+        }
+        let config = match self.form.finish() {
+            Ok(config) => config,
+            Err(e) => return self.reject_form(e),
+        };
         self.run_count += 1;
         let run_id = self.run_count.to_string();
-        let events = self.events.clone();
         let exited_id = run_id.clone();
-        let result = self.controller.load_config().and_then(|config| {
-            self.controller
-                .start(&self.runtime, config, run_id.clone(), move |error| {
-                    let _ = events.send(Event::RelayExited {
-                        run_id: exited_id,
-                        error,
-                    });
-                })
-        });
-        match result {
+        let events = self.events.clone();
+        let on_exit = move |error| {
+            let _ = events.send(Event::RelayExited {
+                run_id: exited_id,
+                error,
+            });
+        };
+        match self
+            .controller
+            .start(&self.runtime, config, run_id.clone(), on_exit)
+        {
             Ok(()) => {
+                self.form.mark_saved();
                 self.run_id = run_id;
                 self.phase = Phase::Running;
                 self.info("Relay started.");
             }
             Err(e) => self.error(e),
         }
+    }
+
+    fn save(&mut self, confirmed: bool) {
+        if self.phase != Phase::Stopped {
+            return self.error("Stop the relay before saving the configuration.");
+        }
+        let config = match self.form.finish() {
+            Ok(config) => config,
+            Err(e) => return self.reject_form(e),
+        };
+        if !confirmed && self.loss_needs_confirming(Confirm::Save) {
+            return;
+        }
+        match self.controller.save_config(&config) {
+            Ok(()) => {
+                self.form.mark_saved();
+                self.info("Configuration saved.");
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn reject_form(&mut self, problem: String) {
+        self.tab = Tab::Configuration;
+        self.error(problem);
+    }
+
+    /// Ask first if saving would destroy something in the file.
+    fn loss_needs_confirming(&mut self, then: Confirm) -> bool {
+        let loss = self.controller.loss_on_save();
+        if let Some(loss) = loss {
+            self.confirm = Some((then, format!("{loss} Save anyway? y/n")));
+        }
+        loss.is_some()
+    }
+
+    fn save_prefs(&mut self) {
+        match self.prefs.save(&prefs_path(&self.controller)) {
+            Ok(()) => self.info("Preferences saved."),
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn set_dark(&mut self, dark: bool) {
+        self.prefs.dark_mode = dark;
+        self.theme = Theme::new(dark);
+    }
+
+    fn show(&mut self, tab: Tab) {
+        self.tab = tab;
+        if tab == Tab::Configuration && !self.form.is_dirty() {
+            // A running relay reloads the file when it changes; keep up.
+            if let Ok(config) = self.controller.load_config() {
+                self.form.load(config);
+            }
+        }
+    }
+
+    /// Switch to the next or previous tab, wrapping around.
+    fn step_tab(&mut self, by: usize) {
+        let at = TABS.iter().position(|(t, _)| *t == self.tab).unwrap_or(0);
+        self.show(TABS[(at + by) % TABS.len()].0);
     }
 
     fn stop(&mut self) {
@@ -200,11 +311,13 @@ impl App {
     }
 
     fn ask_to_quit(&mut self) {
-        if self.phase == Phase::Running {
-            self.confirming_quit = true;
-        } else {
-            self.quit();
-        }
+        let question = match (self.phase == Phase::Running, self.form.is_dirty()) {
+            (true, true) => "Stop the relay and quit without saving your changes? y/n",
+            (true, false) => "The relay is running. Stop it and quit? y/n",
+            (false, true) => "Quit without saving your changes? y/n",
+            (false, false) => return self.quit(),
+        };
+        self.confirm = Some((Confirm::Quit, question.into()));
     }
 
     fn info(&mut self, text: impl Into<String>) {
@@ -235,27 +348,81 @@ impl App {
                 MouseEventKind::ScrollDown => self.scroll(1),
                 _ => {}
             },
+            Input::Paste(text) if self.form_has_input() => self.form.on_paste(&text),
             _ => {}
         }
     }
 
+    /// Whether keys and clicks currently reach the form.
+    fn form_has_input(&self) -> bool {
+        self.tab == Tab::Configuration && self.confirm.is_none() && !self.quitting
+    }
+
+    fn on_form_request(&mut self, request: Option<Request>) {
+        if request == Some(Request::Save) {
+            self.save(false);
+        }
+    }
+
     fn on_key(&mut self, key: KeyEvent) {
-        let ctrl_c = key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL;
+        let ctrl = |c| key.code == KeyCode::Char(c) && key.modifiers == KeyModifiers::CONTROL;
         if self.quitting {
-            self.quit_now |= ctrl_c;
+            self.quit_now |= ctrl('c');
             return;
         }
-        if self.confirming_quit {
-            self.confirming_quit = false;
-            if ctrl_c || matches!(key.code, KeyCode::Char('y') | KeyCode::Enter) {
-                self.quit();
+        if let Some((action, _)) = self.confirm.take() {
+            if matches!(key.code, KeyCode::Char('y' | 'Y')) {
+                match action {
+                    Confirm::Quit => self.quit(),
+                    Confirm::Save => self.save(true),
+                    Confirm::Start => self.start(true),
+                }
             }
             return;
         }
+        // These work everywhere, also while typing in the form.
         match key.code {
-            _ if ctrl_c => self.ask_to_quit(),
-            KeyCode::Char('q') => self.ask_to_quit(),
+            _ if ctrl('c') || ctrl('q') => return self.ask_to_quit(),
+            _ if ctrl('s') && self.tab == Tab::Preferences => return self.save_prefs(),
+            _ if ctrl('s') => return self.save(false),
+            _ if ctrl('r') => return self.start_stop(),
+            _ if ctrl('n') => return self.step_tab(1),
+            _ if ctrl('p') => return self.step_tab(TABS.len() - 1),
+            KeyCode::F(5) => return self.start_stop(),
+            KeyCode::F(n @ 1..=3) => return self.show(TABS[usize::from(n) - 1].0),
+            KeyCode::Esc if !self.form.has_popup() => {
+                self.status = None;
+                return;
+            }
+            _ => {}
+        }
+        match self.tab {
+            Tab::Configuration => {
+                let request = self.form.on_key(key);
+                self.on_form_request(request);
+            }
+            Tab::Monitoring => self.on_monitoring_key(key.code),
+            Tab::Preferences => match key.code {
+                KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right => {
+                    self.set_dark(!self.prefs.dark_mode);
+                }
+                KeyCode::Enter => self.save_prefs(),
+                _ => self.on_letter(key.code),
+            },
+        }
+    }
+
+    /// Single-letter shortcuts, for tabs without text fields.
+    fn on_letter(&mut self, code: KeyCode) {
+        match code {
             KeyCode::Char('s') => self.start_stop(),
+            KeyCode::Char('q') => self.ask_to_quit(),
+            _ => {}
+        }
+    }
+
+    fn on_monitoring_key(&mut self, code: KeyCode) {
+        match code {
             KeyCode::Char('l') => {
                 self.log_view = match self.log_view {
                     LogView::Panel => LogView::Full,
@@ -269,28 +436,35 @@ impl App {
             KeyCode::Down => self.scroll(1),
             KeyCode::PageUp => self.scroll(-10),
             KeyCode::PageDown => self.scroll(10),
-            KeyCode::Esc => self.status = None,
-            _ => {}
+            _ => self.on_letter(code),
         }
     }
 
     fn on_click(&mut self, at: Position) {
-        if self.quitting || self.confirming_quit {
+        if self.quitting || self.confirm.is_some() {
             return;
         }
         let hit = self.clickable.iter().find(|(area, _)| area.contains(at));
         match hit.map(|(_, action)| *action) {
+            Some(Action::Show(tab)) => self.show(tab),
             Some(Action::StartStop) => self.start_stop(),
             Some(Action::DismissStatus) => self.status = None,
+            Some(Action::SetDark(dark)) => self.set_dark(dark),
+            Some(Action::SavePrefs) => self.save_prefs(),
+            None if self.tab == Tab::Configuration => {
+                let request = self.form.on_click(at);
+                self.on_form_request(request);
+            }
             None => {}
         }
     }
 
     fn scroll(&mut self, by: isize) {
-        if self.log_view == LogView::Full {
-            self.log.scroll(by);
-        } else {
-            self.monitor.scroll(by);
+        match self.tab {
+            Tab::Configuration => self.form.scroll(by),
+            Tab::Monitoring if self.log_view == LogView::Full => self.log.scroll(by),
+            Tab::Monitoring => self.monitor.scroll(by),
+            Tab::Preferences => {}
         }
     }
 
@@ -301,7 +475,7 @@ impl App {
         let theme = self.theme;
         frame.render_widget(Block::new().style(theme.base), frame.area());
         let [header, body, status, hints] = Layout::vertical([
-            Constraint::Length(2),
+            Constraint::Length(3),
             Constraint::Min(0),
             Constraint::Length(1),
             Constraint::Length(1),
@@ -309,10 +483,21 @@ impl App {
         .areas(frame.area());
 
         self.draw_header(frame, header);
-        self.draw_body(frame, body);
+        match self.tab {
+            Tab::Configuration => self.form.draw(frame, body, &theme),
+            Tab::Monitoring => self.draw_monitoring(frame, body),
+            Tab::Preferences => self.draw_preferences(frame, body),
+        }
         self.draw_status(frame, status);
-        let hints_text =
-            " s start/stop   +/- refresh rate   ↑↓ scroll   l log   Esc dismiss   q quit";
+        let hints_text = match self.tab {
+            Tab::Configuration => {
+                " ↑↓ move   ←→ change   Enter list/open   ^S save   ^R start/stop   ^N next tab   ^Q quit"
+            }
+            Tab::Monitoring => {
+                " s start/stop   +/- refresh rate   ↑↓ scroll   l log   ^N next tab   q quit"
+            }
+            Tab::Preferences => " Space change theme   Enter save   ^N next tab   q quit",
+        };
         frame.render_widget(Paragraph::new(hints_text).style(theme.muted), hints);
     }
 
@@ -323,7 +508,7 @@ impl App {
             Phase::Running => ("● Running", theme.good, "[ Stop ]"),
             Phase::Stopping => ("● Stopping", theme.warn, "[ ... ]"),
         };
-        let [top, path] = Layout::vertical([Constraint::Length(1); 2]).areas(area);
+        let [top, path, tabs] = Layout::vertical([Constraint::Length(1); 3]).areas(area);
         let [name, state_area, button_area] = Layout::horizontal([
             Constraint::Min(0),
             Constraint::Length(12),
@@ -339,11 +524,64 @@ impl App {
         frame.render_widget(Span::styled(button, theme.accent), button_area);
         self.clickable.push((button_area, Action::StartStop));
 
+        // The marker has its own space, so a long path cannot hide it.
+        let marker = if self.form.is_dirty() {
+            "(unsaved changes) "
+        } else {
+            ""
+        };
+        let [path, marker_area] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(marker.len() as u16)])
+                .areas(path);
         let config_path = format!(" Config: {}", self.controller.config_path().display());
         frame.render_widget(Span::styled(config_path, theme.muted), path);
+        frame.render_widget(Span::styled(marker, theme.warn), marker_area);
+
+        let mut x = tabs.x + 1;
+        for (tab, title) in TABS {
+            let width = title.len() as u16;
+            let title_area = Rect::new(x, tabs.y, width, 1).intersection(tabs);
+            let style = if tab == self.tab {
+                theme.selected
+            } else {
+                theme.muted
+            };
+            frame.render_widget(Span::styled(title, style), title_area);
+            self.clickable.push((title_area, Action::Show(tab)));
+            x += width + 1;
+        }
     }
 
-    fn draw_body(&mut self, frame: &mut Frame, area: Rect) {
+    fn draw_preferences(&mut self, frame: &mut Frame, area: Rect) {
+        let theme = self.theme;
+        let style = |on: bool| if on { theme.selected } else { theme.muted };
+        let line = |y: u16, x: u16, width: u16| {
+            Rect::new(area.x + x, area.y + y, width, 1).intersection(area)
+        };
+        let dark = self.prefs.dark_mode;
+        frame.render_widget(Span::styled("Appearance", theme.accent), line(0, 0, 10));
+        frame.render_widget(Span::styled("Theme", theme.muted), line(1, 4, 5));
+        for (area, text, style, action) in [
+            (
+                line(1, 14, 7),
+                " Light ",
+                style(!dark),
+                Action::SetDark(false),
+            ),
+            (line(1, 22, 6), " Dark ", style(dark), Action::SetDark(true)),
+            (
+                line(3, 4, 20),
+                "[ Save preferences ]",
+                theme.accent,
+                Action::SavePrefs,
+            ),
+        ] {
+            frame.render_widget(Span::styled(text, style), area);
+            self.clickable.push((area, action));
+        }
+    }
+
+    fn draw_monitoring(&mut self, frame: &mut Frame, area: Rect) {
         let theme = self.theme;
         let log_height = match self.log_view {
             LogView::Panel => Constraint::Length((area.height / 3).min(10)),
@@ -368,8 +606,8 @@ impl App {
     }
 
     fn draw_status(&mut self, frame: &mut Frame, area: Rect) {
-        if self.confirming_quit {
-            let text = " The relay is running. Stop it and quit? y/n";
+        if let Some((_, question)) = &self.confirm {
+            let text = format!(" {question} ");
             frame.render_widget(Span::styled(text, self.theme.selected), area);
         } else if let Some(status) = &self.status {
             let style = if status.is_error {
@@ -381,6 +619,11 @@ impl App {
             self.clickable.push((area, Action::DismissStatus));
         }
     }
+}
+
+fn prefs_path(controller: &RelayController) -> String {
+    let path = controller.config_path().with_file_name("preferences.toml");
+    path.to_string_lossy().into_owned()
 }
 
 #[cfg(test)]
@@ -420,11 +663,33 @@ mod tests {
                 tx,
                 LogBuffer::default(),
             );
+            let mut app = app;
+            app.show(Tab::Monitoring);
             Self {
                 app,
                 events,
                 dir,
                 _runtime: runtime,
+            }
+        }
+
+        fn ctrl(&mut self, c: char) {
+            let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+            self.app.on_input(Input::Key(key));
+        }
+
+        fn saved_text(&self) -> String {
+            std::fs::read_to_string(self.dir.join("nexthop.toml")).unwrap()
+        }
+
+        /// Type into the source's name field, a visible unsaved change.
+        fn rename_source(&mut self, text: &str) {
+            self.app.show(Tab::Configuration);
+            for _ in 0..5 {
+                self.key(KeyCode::Down);
+            }
+            for c in text.chars() {
+                self.key(KeyCode::Char(c));
             }
         }
 
@@ -530,8 +795,15 @@ mod tests {
     fn the_button_can_be_clicked() {
         let mut h = Harness::new("click");
         h.screen(100, 30);
-        let (area, _) = h.app.clickable[0];
-        h.app.on_click(area.as_position());
+        for (action, check) in [
+            (Action::Show(Tab::Preferences), Tab::Preferences),
+            (Action::StartStop, Tab::Preferences),
+        ] {
+            let hit = h.app.clickable.iter().find(|(_, a)| *a == action);
+            let at = hit.unwrap().0.as_position();
+            h.app.on_click(at);
+            assert_eq!(h.app.tab, check);
+        }
         assert_eq!(h.app.phase, Phase::Running);
     }
 
@@ -541,10 +813,115 @@ mod tests {
         h.key(KeyCode::Char('s'));
         for _log_view in 0..3 {
             for (w, height) in [(1, 1), (10, 5), (40, 12), (80, 24), (250, 80)] {
-                h.screen(w, height);
+                for (tab, _) in TABS {
+                    h.app.show(tab);
+                    h.screen(w, height);
+                }
             }
+            h.app.show(Tab::Monitoring);
             h.key(KeyCode::Char('l'));
         }
+    }
+
+    #[test]
+    fn letters_typed_in_the_form_are_not_shortcuts() {
+        let mut h = Harness::new("typing");
+        h.rename_source("sql q");
+        assert_eq!(h.app.phase, Phase::Stopped);
+        assert!(h.app.confirm.is_none() && !h.app.finished());
+        assert!(h.screen(110, 40).contains("(unsaved changes)"));
+        h.ctrl('s');
+        assert!(h.saved_text().contains("name = \"sql q\""));
+        assert!(!h.app.form.is_dirty());
+        assert!(h.screen(110, 40).contains("Configuration saved."));
+    }
+
+    #[test]
+    fn a_long_config_path_does_not_hide_unsaved_changes() {
+        let mut h = Harness::new(&"long".repeat(30));
+        assert!(!h.screen(80, 24).contains("unsaved"));
+        h.rename_source("x");
+        assert!(h.screen(80, 24).contains("(unsaved changes)"));
+    }
+
+    #[test]
+    fn saving_over_comments_asks_first() {
+        let mut h = Harness::new("comments");
+        let text = format!("# mine\n{}", h.saved_text());
+        std::fs::write(h.dir.join("nexthop.toml"), &text).unwrap();
+        h.rename_source("x");
+        h.ctrl('s');
+        assert!(h.screen(110, 40).contains("comments in the config file"));
+        h.key(KeyCode::Char('n'));
+        assert_eq!(h.saved_text(), text);
+        h.ctrl('r');
+        assert_eq!(h.app.phase, Phase::Stopped);
+        h.key(KeyCode::Char('y'));
+        assert_eq!(h.app.phase, Phase::Running);
+        assert!(h.saved_text().contains("name = \"x\""));
+    }
+
+    #[test]
+    fn saving_is_refused_while_running() {
+        let mut h = Harness::new("saverunning");
+        let before = h.saved_text();
+        h.key(KeyCode::Char('s'));
+        h.rename_source("x");
+        h.ctrl('s');
+        assert!(h.screen(110, 40).contains("Stop the relay before saving"));
+        assert_eq!(h.saved_text(), before);
+    }
+
+    #[test]
+    fn an_invalid_form_is_not_started() {
+        let mut h = Harness::new("invalidform");
+        h.app.show(Tab::Configuration);
+        for _ in 0..4 {
+            h.key(KeyCode::Down);
+        }
+        h.key(KeyCode::Char('x'));
+        h.app.show(Tab::Monitoring);
+        h.key(KeyCode::Char('s'));
+        assert_eq!(h.app.phase, Phase::Stopped);
+        assert_eq!(h.app.tab, Tab::Configuration);
+        assert!(h.screen(110, 40).contains("Port: must be a port"));
+    }
+
+    #[test]
+    fn quitting_with_unsaved_changes_asks_first() {
+        let mut h = Harness::new("quitdirty");
+        h.rename_source("x");
+        h.ctrl('q');
+        assert!(!h.app.finished());
+        assert!(h.screen(110, 40).contains("without saving"));
+        h.key(KeyCode::Char('y'));
+        assert!(h.app.finished());
+    }
+
+    #[test]
+    fn edits_to_the_file_show_up_in_an_unchanged_form() {
+        let mut h = Harness::new("external");
+        let text = h.saved_text().replace("5001", "5999");
+        std::fs::write(h.dir.join("nexthop.toml"), text).unwrap();
+        h.app.show(Tab::Configuration);
+        assert!(h.screen(110, 60).contains("5999"));
+    }
+
+    #[test]
+    fn preferences_apply_at_once_and_are_saved_on_request() {
+        let mut h = Harness::new("prefs");
+        let path = h.dir.join("preferences.toml");
+        h.key(KeyCode::F(3));
+        h.key(KeyCode::Char(' '));
+        assert_eq!(h.app.theme.base, Theme::new(false).base);
+        assert!(!path.exists());
+        h.key(KeyCode::Enter);
+        assert!(!Prefs::load(path.to_str().unwrap()).unwrap().dark_mode);
+        assert!(h.screen(80, 24).contains("Preferences saved."));
+        h.ctrl('n');
+        assert_eq!(h.app.tab, Tab::Configuration);
+        h.ctrl('p');
+        assert_eq!(h.app.tab, Tab::Preferences);
     }
 
     #[test]

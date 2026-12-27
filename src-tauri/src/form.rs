@@ -131,6 +131,36 @@ pub fn port_is_valid(port: &str) -> bool {
     port.parse::<u16>().is_ok_and(|p| p > 0)
 }
 
+/// Whether TOML text contains comments: a `#` outside any string.
+pub fn has_comments(toml: &str) -> bool {
+    let mut rest = toml;
+    while let Some(at) = rest.find(['#', '"', '\'']) {
+        let found = &rest[at..];
+        if found.starts_with('#') {
+            return true;
+        }
+        let quote = &found[..1];
+        let triple = quote.repeat(3);
+        let delimiter = if found.starts_with(&triple) {
+            triple.as_str()
+        } else {
+            quote
+        };
+        // Skip to the end of the string. Only double-quoted strings have
+        // escapes.
+        let mut body = &found[delimiter.len()..];
+        while !body.is_empty() && !body.starts_with(delimiter) {
+            let mut chars = body.chars();
+            if chars.next() == Some('\\') && quote == "\"" {
+                chars.next();
+            }
+            body = chars.as_str();
+        }
+        rest = body.strip_prefix(delimiter).unwrap_or("");
+    }
+    false
+}
+
 // ── Fields that depend on each other ───────────────────────────────
 
 /// Cast modes offered for an endpoint.
@@ -247,6 +277,25 @@ mod tests {
         ] {
             assert_eq!(host_is_valid(host, cast), ok, "{host} {cast:?}");
         }
+    }
+
+    #[test]
+    fn comments_are_told_apart_from_strings() {
+        for (toml, expected) in [
+            ("a = 1", false),
+            ("a = 1 # note", true),
+            ("# note\na = 1", true),
+            ("a = \"#1\"", false),
+            ("a = \"\\\"#\" # note", true),
+            ("a = \"\\\"#\"", false),
+            (r"a = 'C:\' # note", true),
+            ("a = \"\"\"x\"#\n#\"\"\"", false),
+            ("a = \"\" # note", true),
+        ] {
+            assert_eq!(has_comments(toml), expected, "{toml}");
+        }
+        let written = crate::config::to_toml_string(&default_config());
+        assert!(!has_comments(&written));
     }
 
     #[test]

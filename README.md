@@ -94,7 +94,8 @@ you start/stop the relay. The **Monitoring** tab shows live per-endpoint statist
 nexthop --tui
 ```
 
-Starts and stops the relay and shows live statistics and logs in the terminal.
+Edits the configuration, starts and stops the relay, and shows live statistics and
+logs in the terminal.
 It is being built up to replace the desktop GUI
 ([#242](https://github.com/SupremeCommanderHedgehog/nexthop/issues/242)); see
 [MANUAL.md](MANUAL.md#terminal-interface) for the keys.

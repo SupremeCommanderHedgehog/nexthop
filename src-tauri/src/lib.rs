@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026-present Patrick S Connallon
 
-#[cfg(feature = "gui")]
+#[cfg(any(feature = "gui", feature = "tui"))]
 mod addresses;
 #[cfg(feature = "gui")]
 mod app_state;

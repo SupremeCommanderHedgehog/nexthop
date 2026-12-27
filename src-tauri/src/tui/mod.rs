@@ -4,6 +4,7 @@
 //! The terminal interface, started with `--tui`.
 
 mod app;
+mod config_form;
 mod log;
 mod monitor;
 mod paths;
@@ -13,7 +14,9 @@ use crate::controller::RelayController;
 use app::{App, Event};
 use log::LogBuffer;
 use ratatui::backend::CrosstermBackend;
-use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -117,7 +120,12 @@ impl TerminalSession {
         }));
         let session = Self;
         enable_raw_mode()?;
-        execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste
+        )?;
         Ok(session)
     }
 }
@@ -131,6 +139,7 @@ impl Drop for TerminalSession {
 fn restore_terminal() {
     let _ = execute!(
         io::stdout(),
+        DisableBracketedPaste,
         DisableMouseCapture,
         LeaveAlternateScreen,
         ratatui::crossterm::cursor::Show

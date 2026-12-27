@@ -8,7 +8,10 @@
 
 use super::theme::Theme;
 use crate::addresses;
-use crate::config::{EndpointConfig, EndpointMode, OverflowPolicy, Protocol, RelayConfig};
+use crate::config::{
+    EndpointConfig, EndpointMode, OverflowPolicy, Protocol, RateLimitConfig, RegexAction,
+    RelayConfig, TimestampClock, TransformConfig,
+};
 use crate::form::{self, HostInput, Role};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
@@ -25,6 +28,18 @@ const MODES: [EndpointMode; 2] = [EndpointMode::Server, EndpointMode::Client];
 const OVERFLOW: [OverflowPolicy; 2] = [OverflowPolicy::DropNewest, OverflowPolicy::Block];
 const LOG_LEVELS: [&str; 5] = ["trace", "debug", "info", "warn", "error"];
 const DEFAULT_INTERFACE: &str = "(default)";
+const CLOCKS: [TimestampClock; 2] = [TimestampClock::EpochNs, TimestampClock::MonotonicNs];
+const REGEX_ACTIONS: [RegexAction; 2] = [RegexAction::DropMatch, RegexAction::DropNonMatch];
+const TRANSFORMS: [&str; 6] = [
+    "drop if smaller",
+    "drop if larger",
+    "swap bytes (16-bit)",
+    "swap bytes (32-bit)",
+    "prepend timestamp",
+    "filter by regex",
+];
+/// Extra entry on a transform's pick list.
+const REMOVE_TRANSFORM: &str = "(remove)";
 
 // ── Fields ─────────────────────────────────────────────────────────
 
@@ -54,21 +69,31 @@ pub enum Field {
     Port(End),
     Name(End),
     Interface(End),
+    InterfaceIndex(End),
     Ttl(End),
     Reconnect(End),
     /// A destination's summary line, which folds its fields.
     Summary(usize),
     Overflow(usize),
     Remove(usize),
+    /// A transform, by destination and position, and its settings.
+    Transform(usize, usize),
+    TransformBytes(usize, usize),
+    TransformClock(usize, usize),
+    TransformPattern(usize, usize),
+    TransformAction(usize, usize),
+    AddTransform(usize),
     Add,
     LogLevel,
     StatsInterval,
     ChannelCapacity,
     MaxPayload,
     HealthPort,
-    RateLimit,
-    RateBytes,
-    RateBurst,
+    HealthBind,
+    /// The global rate limit, or one destination's own.
+    RateLimit(Option<usize>),
+    RateBytes(Option<usize>),
+    RateBurst(Option<usize>),
     Save,
 }
 
@@ -84,11 +109,19 @@ impl Field {
             | Port(End::Dest(i))
             | Name(End::Dest(i))
             | Interface(End::Dest(i))
+            | InterfaceIndex(End::Dest(i))
             | Ttl(End::Dest(i))
             | Reconnect(End::Dest(i))
             | Summary(i)
             | Overflow(i)
-            | Remove(i) => Some(i),
+            | Remove(i)
+            | Transform(i, _)
+            | TransformBytes(i, _)
+            | TransformClock(i, _)
+            | TransformPattern(i, _)
+            | TransformAction(i, _)
+            | AddTransform(i) => Some(i),
+            RateLimit(d) | RateBytes(d) | RateBurst(d) => d,
             _ => None,
         }
     }
@@ -103,6 +136,7 @@ impl Field {
             Port(_) => "Port",
             Name(_) => "Name",
             Interface(_) => "Multicast interface",
+            InterfaceIndex(_) => "Interface index",
             Ttl(_) => "Multicast TTL",
             Reconnect(_) => "Reconnect delay (ms)",
             Overflow(_) => "When the queue is full",
@@ -111,10 +145,17 @@ impl Field {
             ChannelCapacity => "Queue size (messages)",
             MaxPayload => "Max payload (bytes)",
             HealthPort => "Health port",
-            RateLimit => "Limit the rate",
-            RateBytes => "Bytes per second",
-            RateBurst => "Burst size (bytes)",
-            Summary(_) | Remove(_) | Add | Save => "",
+            HealthBind => "Health address",
+            RateLimit(None) => "Limit the rate",
+            RateLimit(Some(_)) => "Own rate limit",
+            RateBytes(_) => "Bytes per second",
+            RateBurst(_) => "Burst size (bytes)",
+            Transform(..) => "Transform",
+            TransformBytes(..) => "  Size (bytes)",
+            TransformClock(..) => "  Clock",
+            TransformPattern(..) => "  Pattern",
+            TransformAction(..) => "  Drop",
+            Summary(_) | Remove(_) | AddTransform(_) | Add | Save => "",
         }
     }
 
@@ -125,6 +166,11 @@ impl Field {
             Name(_) => "optional, used in logs and statistics",
             Reconnect(_) => "optional, 2000 if empty",
             HealthPort => "optional, off if empty",
+            HealthBind => "optional, every interface if empty",
+            InterfaceIndex(_) => "optional, chosen by the system if empty",
+            RateLimit(None) => "shared by destinations without their own",
+            RateLimit(Some(_)) => "instead of the global one",
+            Transform(..) => "Shift+↑/↓ to reorder, Delete to remove",
             Overflow(_) => "drop new messages, or make the source wait",
             Summary(_) => "Enter to show or hide, Delete to remove",
             _ => "",
@@ -234,27 +280,24 @@ impl ConfigForm {
     /// The finished config, or the reason it cannot be used. Moves the
     /// focus to the first invalid field.
     pub fn finish(&mut self) -> Result<RelayConfig, String> {
-        let invalid = self
-            .drafts
-            .keys()
-            .filter_map(|f| f.dest())
-            .collect::<Vec<_>>();
-        for i in invalid {
-            self.expanded[i] = true;
-        }
-        let first = self
+        // Look inside folded destinations too.
+        let mut all = Self::new(self.config.clone());
+        all.expanded.fill(true);
+        let first = all
             .focusable()
             .into_iter()
-            .find(|f| self.drafts.contains_key(f));
-        if let Some(field) = first {
+            .find_map(|f| self.problem(f).map(|problem| (f, problem)));
+        if let Some((field, problem)) = first {
+            if let Some(i) = field.dest() {
+                self.expanded[i] = true;
+            }
             self.focus_on(field);
             self.selected = false;
-            let problem = self.problem(field).unwrap_or("not valid");
             let place = match field.dest() {
                 Some(i) => format!("Destination {}, ", i + 1),
                 None => String::new(),
             };
-            return Err(format!("{place}{}: {problem}", field.label()));
+            return Err(format!("{place}{}: {problem}", field.label().trim()));
         }
         self.config.validate().map_err(|e| e.to_string())?;
         Ok(self.config.clone())
@@ -294,13 +337,67 @@ impl ConfigForm {
             Row::Field(Field::Name(end)),
         ];
         if form::shows_multicast_fields(e) {
-            rows.push(Row::Field(Field::Interface(end)));
-            rows.push(Row::Field(Field::Ttl(end)));
+            // The relay uses an index for IPv6, an address and TTL for IPv4.
+            if form::is_ipv6(e) {
+                rows.push(Row::Field(Field::InterfaceIndex(end)));
+            } else {
+                rows.push(Row::Field(Field::Interface(end)));
+                rows.push(Row::Field(Field::Ttl(end)));
+            }
         }
         if form::shows_reconnect_delay(e) {
             rows.push(Row::Field(Field::Reconnect(end)));
         }
         rows
+    }
+
+    fn rate_rows(&self, dest: Option<usize>) -> Vec<Row> {
+        let mut rows = vec![Row::Field(Field::RateLimit(dest))];
+        if self.rate(dest).is_some() {
+            rows.extend([Field::RateBytes(dest), Field::RateBurst(dest)].map(Row::Field));
+        }
+        rows
+    }
+
+    fn transform_rows(&self, i: usize) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for (j, t) in self.config.destinations[i].transforms.iter().enumerate() {
+            rows.push(Row::Field(Field::Transform(i, j)));
+            match t {
+                TransformConfig::DropSmallerThan { .. }
+                | TransformConfig::DropLargerThan { .. } => {
+                    rows.push(Row::Field(Field::TransformBytes(i, j)));
+                }
+                TransformConfig::ByteSwap16 | TransformConfig::ByteSwap32 => {}
+                TransformConfig::PrependTimestamp { .. } => {
+                    rows.push(Row::Field(Field::TransformClock(i, j)));
+                }
+                TransformConfig::RegexFilter { .. } => {
+                    rows.push(Row::Field(Field::TransformPattern(i, j)));
+                    rows.push(Row::Field(Field::TransformAction(i, j)));
+                }
+            }
+        }
+        rows.push(Row::Field(Field::AddTransform(i)));
+        rows
+    }
+
+    fn rate(&self, dest: Option<usize>) -> &Option<RateLimitConfig> {
+        match dest {
+            None => &self.config.rate_limit,
+            Some(i) => &self.config.destinations[i].rate_limit,
+        }
+    }
+
+    fn rate_mut(&mut self, dest: Option<usize>) -> &mut Option<RateLimitConfig> {
+        match dest {
+            None => &mut self.config.rate_limit,
+            Some(i) => &mut self.config.destinations[i].rate_limit,
+        }
+    }
+
+    fn transform(&self, i: usize, j: usize) -> &TransformConfig {
+        &self.config.destinations[i].transforms[j]
     }
 
     fn rows(&self) -> Vec<Row> {
@@ -312,6 +409,8 @@ impl ConfigForm {
             if self.expanded[i] {
                 rows.extend(self.endpoint_rows(End::Dest(i)));
                 rows.push(Row::Field(Field::Overflow(i)));
+                rows.extend(self.rate_rows(Some(i)));
+                rows.extend(self.transform_rows(i));
                 rows.push(Row::Field(Field::Remove(i)));
             }
         }
@@ -327,14 +426,12 @@ impl ConfigForm {
             ]
             .map(Row::Field),
         );
-        rows.extend([
-            Row::Blank,
-            Row::Heading("Rate limit"),
-            Row::Field(Field::RateLimit),
-        ]);
-        if self.config.rate_limit.is_some() {
-            rows.extend([Field::RateBytes, Field::RateBurst].map(Row::Field));
+        let general = &self.config.general;
+        if general.health_port.is_some() || general.health_bind_addr.is_some() {
+            rows.push(Row::Field(Field::HealthBind));
         }
+        rows.extend([Row::Blank, Row::Heading("Rate limit")]);
+        rows.extend(self.rate_rows(None));
         rows.extend([Row::Blank, Row::Field(Field::Save)]);
         rows
     }
@@ -357,12 +454,14 @@ impl ConfigForm {
             Host(end) if form::host_input(self.endpoint(end)) != HostInput::Text => {
                 Widget::Choice(self.value(field))
             }
-            Cast(_) | Protocol(_) | Mode(_) | Interface(_) | Overflow(_) | LogLevel => {
+            Cast(_) | Protocol(_) | Mode(_) | Interface(_) | Overflow(_) | LogLevel
+            | Transform(..) | TransformClock(..) | TransformAction(..) => {
                 Widget::Choice(self.value(field))
             }
-            RateLimit => Widget::Toggle(self.config.rate_limit.is_some()),
+            RateLimit(dest) => Widget::Toggle(self.rate(dest).is_some()),
             Summary(i) => Widget::Summary(self.summary(i)),
             Remove(_) => Widget::Button("[ Remove this destination ]"),
+            AddTransform(_) => Widget::Button("[ + Add a transform ]"),
             Add => Widget::Button("[ + Add a destination ]"),
             Save => Widget::Button("[ Save configuration ]"),
             _ => Widget::Text(self.text(field)),
@@ -372,8 +471,19 @@ impl ConfigForm {
     fn summary(&self, i: usize) -> String {
         let e = self.endpoint(End::Dest(i));
         let arrow = if self.expanded[i] { '▾' } else { '▸' };
+        let dest = &self.config.destinations[i];
+        let mut extras = String::new();
+        if dest.rate_limit.is_some() {
+            extras.push_str("  +rate limit");
+        }
+        if !dest.transforms.is_empty() {
+            extras.push_str(&format!("  +{} transform", dest.transforms.len()));
+            if dest.transforms.len() > 1 {
+                extras.push('s');
+            }
+        }
         format!(
-            "{arrow} {}. {:<5} {:<11} {:<10} {:<24} {}",
+            "{arrow} {}. {:<5} {:<11} {:<10} {:<24} {}{extras}",
             i + 1,
             protocol_name(e.protocol),
             form::mode_label(e.mode, e.cast_mode),
@@ -396,7 +506,6 @@ impl ConfigForm {
         use Field::*;
         let optional = |n: Option<u64>| n.map(|n| n.to_string()).unwrap_or_default();
         let general = &self.config.general;
-        let rate = self.config.rate_limit.as_ref();
         match field {
             Cast(end) => cast_name(self.endpoint(end).cast_mode).into(),
             Protocol(end) => protocol_name(self.endpoint(end).protocol).into(),
@@ -411,6 +520,9 @@ impl ConfigForm {
                 Some(ip) if !ip.is_empty() => ip.clone(),
                 _ => DEFAULT_INTERFACE.into(),
             },
+            InterfaceIndex(end) => {
+                optional(self.endpoint(end).multicast_interface_index.map(u64::from))
+            }
             Ttl(end) => self.endpoint(end).multicast_ttl.to_string(),
             Reconnect(end) => optional(self.endpoint(end).reconnect_delay_ms),
             Overflow(i) => overflow_name(self.config.destinations[i].overflow_policy).into(),
@@ -419,9 +531,28 @@ impl ConfigForm {
             ChannelCapacity => general.channel_capacity.to_string(),
             MaxPayload => general.max_payload_size.to_string(),
             HealthPort => optional(general.health_port.map(u64::from)),
-            RateBytes => optional(rate.map(|r| r.bytes_per_second)),
-            RateBurst => optional(rate.map(|r| r.burst_size)),
-            RateLimit | Summary(_) | Remove(_) | Add | Save => String::new(),
+            HealthBind => general.health_bind_addr.clone().unwrap_or_default(),
+            RateBytes(dest) => optional(self.rate(dest).as_ref().map(|r| r.bytes_per_second)),
+            RateBurst(dest) => optional(self.rate(dest).as_ref().map(|r| r.burst_size)),
+            Transform(i, j) => transform_name(self.transform(i, j)).into(),
+            TransformBytes(i, j) => match self.transform(i, j) {
+                TransformConfig::DropSmallerThan { n_bytes }
+                | TransformConfig::DropLargerThan { n_bytes } => n_bytes.to_string(),
+                _ => String::new(),
+            },
+            TransformClock(i, j) => match self.transform(i, j) {
+                TransformConfig::PrependTimestamp { clock } => clock_name(*clock).into(),
+                _ => String::new(),
+            },
+            TransformPattern(i, j) => match self.transform(i, j) {
+                TransformConfig::RegexFilter { pattern, .. } => pattern.clone(),
+                _ => String::new(),
+            },
+            TransformAction(i, j) => match self.transform(i, j) {
+                TransformConfig::RegexFilter { action, .. } => action_name(*action).into(),
+                _ => String::new(),
+            },
+            RateLimit(_) | Summary(_) | Remove(_) | AddTransform(_) | Add | Save => String::new(),
         }
     }
 
@@ -455,6 +586,41 @@ impl ConfigForm {
                 Ok(ttl @ 1..=255) => self.endpoint_mut(end).multicast_ttl = ttl,
                 _ => return Err("must be from 1 to 255"),
             },
+            InterfaceIndex(end) => {
+                self.endpoint_mut(end).multicast_interface_index = match text {
+                    "" => None,
+                    _ => Some(whole_number(text, 0)?),
+                };
+            }
+            HealthBind => {
+                self.config.general.health_bind_addr = match text {
+                    "" => None,
+                    _ if text.parse::<std::net::IpAddr>().is_ok() => Some(text.to_owned()),
+                    _ => return Err("not an IP address"),
+                };
+            }
+            TransformBytes(i, j) => {
+                let n = whole_number(text, 0)?;
+                if let TransformConfig::DropSmallerThan { n_bytes }
+                | TransformConfig::DropLargerThan { n_bytes } =
+                    &mut self.config.destinations[i].transforms[j]
+                {
+                    *n_bytes = n;
+                }
+            }
+            TransformPattern(i, j) => {
+                if text.is_empty() {
+                    return Err("enter a pattern");
+                }
+                if regex::bytes::Regex::new(text).is_err() {
+                    return Err("not a valid regular expression");
+                }
+                if let TransformConfig::RegexFilter { pattern, .. } =
+                    &mut self.config.destinations[i].transforms[j]
+                {
+                    *pattern = text.to_owned();
+                }
+            }
             Reconnect(end) => {
                 self.endpoint_mut(end).reconnect_delay_ms = match text {
                     "" => None,
@@ -471,10 +637,10 @@ impl ConfigForm {
                     _ => return Err(PORT_RANGE),
                 };
             }
-            RateBytes | RateBurst => {
+            RateBytes(dest) | RateBurst(dest) => {
                 let n = whole_number(text, 1)?;
-                if let Some(rate) = &mut self.config.rate_limit {
-                    if field == RateBytes {
+                if let Some(rate) = self.rate_mut(dest) {
+                    if field == RateBytes(dest) {
                         rate.bytes_per_second = n;
                     } else {
                         rate.burst_size = n;
@@ -486,9 +652,19 @@ impl ConfigForm {
         Ok(())
     }
 
-    /// Why the field's typed text is not valid, if it is not.
+    /// Why the field's text is not valid, if it is not.
     fn problem(&self, field: Field) -> Option<&'static str> {
-        let draft = self.drafts.get(&field)?;
+        let draft = match self.drafts.get(&field) {
+            Some(draft) => draft.as_str(),
+            // A new regex filter starts out empty. That would match, and
+            // drop, every message, so a pattern has to be entered.
+            None if matches!(field, Field::TransformPattern(..))
+                && self.value(field).is_empty() =>
+            {
+                ""
+            }
+            None => return None,
+        };
         // Checks against a copy; a draft is by definition not stored.
         let mut copy = Self::new(self.config.clone());
         copy.set_text(field, draft).err()
@@ -519,6 +695,13 @@ impl ConfigForm {
             }
             Overflow(_) => OVERFLOW.map(|o| overflow_name(o).into()).into(),
             LogLevel => names(&LOG_LEVELS),
+            Transform(..) => {
+                let mut list: Vec<String> = names(&TRANSFORMS);
+                list.push(REMOVE_TRANSFORM.into());
+                list
+            }
+            TransformClock(..) => CLOCKS.map(|c| clock_name(c).into()).into(),
+            TransformAction(..) => REGEX_ACTIONS.map(|a| action_name(a).into()).into(),
             _ => Vec::new(),
         };
         // Keep a value from the file that is not on the usual list, such
@@ -568,6 +751,39 @@ impl ConfigForm {
                 }
             }
             LogLevel => self.config.general.log_level = option.to_owned(),
+            Transform(i, j) if option == REMOVE_TRANSFORM => self.remove_transform(i, j),
+            Transform(i, j) => {
+                if option != transform_name(self.transform(i, j)) {
+                    // Switching between the two size limits keeps the size.
+                    let n_bytes = match self.transform(i, j) {
+                        TransformConfig::DropSmallerThan { n_bytes }
+                        | TransformConfig::DropLargerThan { n_bytes } => Some(*n_bytes),
+                        _ => None,
+                    };
+                    if let Some(new) = new_transform(option, n_bytes) {
+                        self.config.destinations[i].transforms[j] = new;
+                        self.forget_transform_drafts(i);
+                    }
+                }
+            }
+            TransformClock(i, j) => {
+                if let TransformConfig::PrependTimestamp { clock } =
+                    &mut self.config.destinations[i].transforms[j]
+                {
+                    if let Some(c) = CLOCKS.iter().find(|c| clock_name(**c) == option) {
+                        *clock = *c;
+                    }
+                }
+            }
+            TransformAction(i, j) => {
+                if let TransformConfig::RegexFilter { action, .. } =
+                    &mut self.config.destinations[i].transforms[j]
+                {
+                    if let Some(a) = REGEX_ACTIONS.iter().find(|a| action_name(**a) == option) {
+                        *action = *a;
+                    }
+                }
+            }
             _ => {}
         }
         self.drop_hidden_drafts();
@@ -580,6 +796,36 @@ impl ConfigForm {
         copy.expanded.fill(true);
         let applicable = copy.focusable();
         self.drafts.retain(|field, _| applicable.contains(field));
+    }
+
+    /// Fields are identified by position, so when transforms change place
+    /// their invalid text would end up on the wrong one.
+    fn forget_transform_drafts(&mut self, dest: usize) {
+        self.drafts.retain(|field, _| {
+            !matches!(field, Field::TransformBytes(i, _) | Field::TransformPattern(i, _) if *i == dest)
+        });
+    }
+
+    fn remove_transform(&mut self, i: usize, j: usize) {
+        self.config.destinations[i].transforms.remove(j);
+        self.forget_transform_drafts(i);
+        let left = self.config.destinations[i].transforms.len();
+        self.focus_on(match left {
+            0 => Field::AddTransform(i),
+            _ => Field::Transform(i, j.min(left - 1)),
+        });
+    }
+
+    /// Move the focused transform earlier or later in its pipeline.
+    fn move_transform(&mut self, by: isize) {
+        let Field::Transform(i, j) = self.focus else {
+            return;
+        };
+        let transforms = &mut self.config.destinations[i].transforms;
+        let to = j.saturating_add_signed(by).min(transforms.len() - 1);
+        transforms.swap(j, to);
+        self.forget_transform_drafts(i);
+        self.focus_on(Field::Transform(i, to));
     }
 
     // ── Focus ──────────────────────────────────────────────────────
@@ -639,6 +885,8 @@ impl ConfigForm {
         let is_text = matches!(self.widget(self.focus), Widget::Text(_));
         let is_choice = matches!(self.widget(self.focus), Widget::Choice(_));
         match key.code {
+            KeyCode::Up if key.modifiers == KeyModifiers::SHIFT => self.move_transform(-1),
+            KeyCode::Down if key.modifiers == KeyModifiers::SHIFT => self.move_transform(1),
             KeyCode::Up | KeyCode::BackTab => self.move_focus(-1),
             KeyCode::Down | KeyCode::Tab => self.move_focus(1),
             KeyCode::PageUp => self.move_focus(-10),
@@ -666,11 +914,11 @@ impl ConfigForm {
             KeyCode::Delete if is_text => self.erase(self.cursor),
             KeyCode::Left if is_choice => self.step_choice(-1),
             KeyCode::Right if is_choice => self.step_choice(1),
-            KeyCode::Delete => {
-                if let Field::Summary(i) = self.focus {
-                    self.remove_destination(i);
-                }
-            }
+            KeyCode::Delete => match self.focus {
+                Field::Summary(i) => self.remove_destination(i),
+                Field::Transform(i, j) => self.remove_transform(i, j),
+                _ => {}
+            },
             _ => {}
         }
         None
@@ -726,17 +974,28 @@ impl ConfigForm {
                 let new = self.config.destinations.len() - 1;
                 self.focus_on(Field::Cast(End::Dest(new)));
             }
-            Field::RateLimit => {
-                self.config.rate_limit = match self.config.rate_limit {
-                    Some(_) => None,
-                    // Bring back the saved limits rather than the defaults.
-                    None => self
+            Field::RateLimit(dest) => {
+                // Bring back the saved limits rather than the defaults.
+                let saved = match dest {
+                    None => self.saved.rate_limit.clone(),
+                    Some(i) => self
                         .saved
-                        .rate_limit
-                        .clone()
-                        .or_else(|| Some(form::default_rate_limit())),
+                        .destinations
+                        .get(i)
+                        .and_then(|d| d.rate_limit.clone()),
+                };
+                let rate = self.rate_mut(dest);
+                *rate = match rate {
+                    Some(_) => None,
+                    None => saved.or_else(|| Some(form::default_rate_limit())),
                 };
                 self.drop_hidden_drafts();
+            }
+            Field::AddTransform(i) => {
+                let transforms = &mut self.config.destinations[i].transforms;
+                transforms.push(TransformConfig::DropSmallerThan { n_bytes: 1 });
+                let new = transforms.len() - 1;
+                self.focus_on(Field::Transform(i, new));
             }
             Field::Save => return Some(Request::Save),
             field => {
@@ -767,7 +1026,9 @@ impl ConfigForm {
     }
 
     fn step_choice(&mut self, by: isize) {
-        let options = self.options(self.focus);
+        let mut options = self.options(self.focus);
+        // Removing takes a deliberate choice from the list.
+        options.retain(|o| o != REMOVE_TRANSFORM);
         let current = self.value(self.focus);
         let at = options.iter().position(|o| *o == current).unwrap_or(0);
         let next = at.saturating_add_signed(by).min(options.len() - 1);
@@ -885,7 +1146,13 @@ impl ConfigForm {
         let label = match self.widget(field) {
             Widget::Summary(_) => "  ".to_string(),
             Widget::Button(_) => "    ".to_string(),
-            _ => format!("    {:<LABEL_WIDTH$}", field.label()),
+            _ => {
+                let label = match field {
+                    Field::Transform(_, j) => format!("Transform {}", j + 1),
+                    _ => field.label().to_string(),
+                };
+                format!("    {label:<LABEL_WIDTH$}")
+            }
         };
         let value_x = label.chars().count() as u16;
         let value = match self.widget(field) {
@@ -1006,6 +1273,52 @@ fn overflow_name(o: OverflowPolicy) -> &'static str {
     }
 }
 
+fn transform_name(t: &TransformConfig) -> &'static str {
+    TRANSFORMS[match t {
+        TransformConfig::DropSmallerThan { .. } => 0,
+        TransformConfig::DropLargerThan { .. } => 1,
+        TransformConfig::ByteSwap16 => 2,
+        TransformConfig::ByteSwap32 => 3,
+        TransformConfig::PrependTimestamp { .. } => 4,
+        TransformConfig::RegexFilter { .. } => 5,
+    }]
+}
+
+/// The transform with this name, with harmless settings where it can.
+fn new_transform(name: &str, n_bytes: Option<usize>) -> Option<TransformConfig> {
+    Some(match TRANSFORMS.iter().position(|t| *t == name)? {
+        0 => TransformConfig::DropSmallerThan {
+            n_bytes: n_bytes.unwrap_or(1),
+        },
+        1 => TransformConfig::DropLargerThan {
+            n_bytes: n_bytes.unwrap_or(65535),
+        },
+        2 => TransformConfig::ByteSwap16,
+        3 => TransformConfig::ByteSwap32,
+        4 => TransformConfig::PrependTimestamp {
+            clock: TimestampClock::EpochNs,
+        },
+        _ => TransformConfig::RegexFilter {
+            pattern: String::new(),
+            action: RegexAction::DropMatch,
+        },
+    })
+}
+
+fn clock_name(c: TimestampClock) -> &'static str {
+    match c {
+        TimestampClock::EpochNs => "time of day (ns since 1970)",
+        TimestampClock::MonotonicNs => "elapsed (ns since first message)",
+    }
+}
+
+fn action_name(a: RegexAction) -> &'static str {
+    match a {
+        RegexAction::DropMatch => "messages that match",
+        RegexAction::DropNonMatch => "messages that do not match",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1059,7 +1372,7 @@ mod tests {
     #[test]
     fn every_text_field_can_be_edited() {
         let mut f = new_form();
-        f.focus_on(Field::RateLimit);
+        f.focus_on(Field::RateLimit(None));
         press(&mut f, KeyCode::Char(' '));
         pick(&mut f, Field::Mode(SRC), "client");
         for (field, text) in [
@@ -1073,8 +1386,8 @@ mod tests {
             (Field::ChannelCapacity, "64"),
             (Field::MaxPayload, "1500"),
             (Field::HealthPort, "9090"),
-            (Field::RateBytes, "1000"),
-            (Field::RateBurst, "2000"),
+            (Field::RateBytes(None), "1000"),
+            (Field::RateBurst(None), "2000"),
         ] {
             retype(&mut f, field, text);
             assert_eq!(f.text(field), text, "{field:?}");
@@ -1229,8 +1542,157 @@ mod tests {
         assert!(f.finish().unwrap_err().contains("at least one"));
     }
 
+    fn add_transform(f: &mut ConfigForm, kind: &str) -> usize {
+        f.focus_on(Field::AddTransform(0));
+        press(f, KeyCode::Enter);
+        let Field::Transform(0, j) = f.focus else {
+            panic!("focus is on {:?}", f.focus)
+        };
+        pick(f, Field::Transform(0, j), kind);
+        j
+    }
+
     #[test]
-    fn hidden_settings_survive_editing() {
+    fn every_transform_can_be_built() {
+        let mut f = new_form();
+        for (j, kind) in TRANSFORMS.iter().enumerate() {
+            assert_eq!(add_transform(&mut f, kind), j);
+        }
+        retype(&mut f, Field::TransformBytes(0, 0), "16");
+        retype(&mut f, Field::TransformBytes(0, 1), "1400");
+        pick(&mut f, Field::TransformClock(0, 4), clock_name(CLOCKS[1]));
+        retype(&mut f, Field::TransformPattern(0, 5), r"^\d+");
+        pick(
+            &mut f,
+            Field::TransformAction(0, 5),
+            action_name(REGEX_ACTIONS[1]),
+        );
+        let config = f.finish().unwrap();
+        assert_eq!(
+            config.destinations[0].transforms,
+            [
+                TransformConfig::DropSmallerThan { n_bytes: 16 },
+                TransformConfig::DropLargerThan { n_bytes: 1400 },
+                TransformConfig::ByteSwap16,
+                TransformConfig::ByteSwap32,
+                TransformConfig::PrependTimestamp {
+                    clock: TimestampClock::MonotonicNs
+                },
+                TransformConfig::RegexFilter {
+                    pattern: r"^\d+".into(),
+                    action: RegexAction::DropNonMatch
+                },
+            ]
+        );
+        let text = crate::config::to_toml_string(&config);
+        assert_eq!(toml::from_str::<RelayConfig>(&text).unwrap(), config);
+        f.focus_on(Field::Summary(0));
+        press(&mut f, KeyCode::Enter);
+        assert!(screen(&mut f, 140, 60).contains("+6 transforms"));
+    }
+
+    #[test]
+    fn a_regex_filter_needs_a_valid_pattern() {
+        let mut f = new_form();
+        add_transform(&mut f, "filter by regex");
+        assert!(f.finish().unwrap_err().ends_with("enter a pattern"));
+        assert_eq!(f.focus, Field::TransformPattern(0, 0));
+        retype(&mut f, Field::TransformPattern(0, 0), "[open");
+        assert!(f.finish().unwrap_err().contains("not a valid regular"));
+        // Still refused when the invalid text is forgotten by a move.
+        add_transform(&mut f, "swap bytes (16-bit)");
+        f.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+        assert!(f.finish().unwrap_err().ends_with("enter a pattern"));
+        assert_eq!(f.focus, Field::TransformPattern(0, 1));
+    }
+
+    #[test]
+    fn transforms_can_be_reordered_and_removed() {
+        let mut f = new_form();
+        for kind in [
+            "drop if larger",
+            "swap bytes (16-bit)",
+            "swap bytes (32-bit)",
+        ] {
+            add_transform(&mut f, kind);
+        }
+        let names = |f: &ConfigForm| {
+            let transforms = &f.config.destinations[0].transforms;
+            transforms.iter().map(transform_name).collect::<Vec<_>>()
+        };
+        for _ in 0..3 {
+            f.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+        }
+        assert_eq!(f.focus, Field::Transform(0, 0));
+        assert_eq!(names(&f), [TRANSFORMS[3], TRANSFORMS[1], TRANSFORMS[2]]);
+        press(&mut f, KeyCode::Delete);
+        pick(&mut f, Field::Transform(0, 1), REMOVE_TRANSFORM);
+        assert_eq!(f.focus, Field::Transform(0, 0));
+        press(&mut f, KeyCode::Delete);
+        assert_eq!(f.focus, Field::AddTransform(0));
+        assert!(names(&f).is_empty());
+    }
+
+    #[test]
+    fn switching_the_size_limit_keeps_the_size() {
+        let mut f = new_form();
+        add_transform(&mut f, "drop if smaller");
+        retype(&mut f, Field::TransformBytes(0, 0), "42");
+        pick(&mut f, Field::Transform(0, 0), "drop if larger");
+        assert_eq!(f.text(Field::TransformBytes(0, 0)), "42");
+    }
+
+    #[test]
+    fn a_destination_can_have_its_own_rate_limit() {
+        let mut f = new_form();
+        let own = Some(0);
+        f.focus_on(Field::RateLimit(own));
+        press(&mut f, KeyCode::Enter);
+        retype(&mut f, Field::RateBytes(own), "500");
+        retype(&mut f, Field::RateBurst(own), "600");
+        let config = f.finish().unwrap();
+        assert_eq!(config.rate_limit, None);
+        let rate = config.destinations[0].rate_limit.as_ref().unwrap();
+        assert_eq!((rate.bytes_per_second, rate.burst_size), (500, 600));
+
+        // Off and on again brings back what was saved.
+        f.mark_saved();
+        f.focus_on(Field::RateLimit(own));
+        press(&mut f, KeyCode::Enter);
+        assert!(f.is_dirty());
+        press(&mut f, KeyCode::Enter);
+        assert!(!f.is_dirty());
+    }
+
+    #[test]
+    fn ipv6_multicast_uses_an_interface_index() {
+        let mut f = new_form();
+        pick(&mut f, Field::Cast(SRC), "multicast");
+        retype(&mut f, Field::Host(SRC), "ff02::1");
+        let fields = f.focusable();
+        assert!(!fields.contains(&Field::Interface(SRC)) && !fields.contains(&Field::Ttl(SRC)));
+        retype(&mut f, Field::InterfaceIndex(SRC), "3");
+        let config = f.finish().unwrap();
+        assert_eq!(config.source.address, "[ff02::1]:5000");
+        assert_eq!(config.source.multicast_interface_index, Some(3));
+        retype(&mut f, Field::InterfaceIndex(SRC), "");
+        assert_eq!(f.finish().unwrap().source.multicast_interface_index, None);
+    }
+
+    #[test]
+    fn the_health_address_appears_with_the_port() {
+        let mut f = new_form();
+        assert!(!f.focusable().contains(&Field::HealthBind));
+        retype(&mut f, Field::HealthPort, "9090");
+        retype(&mut f, Field::HealthBind, "localhost");
+        assert!(f.finish().unwrap_err().contains("Health address"));
+        retype(&mut f, Field::HealthBind, "::1");
+        let general = f.finish().unwrap().general;
+        assert_eq!(general.health_bind_addr.as_deref(), Some("::1"));
+    }
+
+    #[test]
+    fn other_settings_survive_editing() {
         let mut config = form::default_config();
         config.general.health_bind_addr = Some("127.0.0.1".into());
         config.destinations[0].rate_limit = Some(form::default_rate_limit());

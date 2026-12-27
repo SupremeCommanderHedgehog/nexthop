@@ -123,7 +123,7 @@ Keys that work on every tab:
 
 Tabs, fields and buttons can also be clicked, and the mouse wheel scrolls.
 
-**Configuration** is a form for the config file. Only fields that apply are shown, and
+**Configuration** is a form for every setting in the config file. Only fields that apply are shown, and
 invalid values are marked as you type.
 
 | Key | Action |
@@ -131,7 +131,8 @@ invalid values are marked as you type.
 | `↑` / `↓`, `Tab` | Move between fields. Typing replaces the field's text; press `←`, `→`, `Home` or `End` first to edit it. |
 | `←` / `→` | Change a choice. |
 | `Enter`, `Space` | Open a pick list, press a button, or show and hide a destination's fields. |
-| `Delete` | On a destination's summary line, remove it. |
+| `Delete` | Remove a destination (on its summary line) or a transform. |
+| `Shift` + `↑` / `↓` | On a transform, move it earlier or later in the pipeline. |
 
 Starting the relay saves changes first, as in the GUI, and saving needs the relay to be
 stopped. Saving rewrites the file without its comments, so the form asks first if there

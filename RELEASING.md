@@ -24,7 +24,8 @@ updates (or opens, if it does not yet exist) a single release PR with:
 - a new `CHANGELOG.md` section assembled from the Conventional
   Commit subjects since the last tag,
 - version bumps in `package.json`, `package-lock.json`,
-  `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`,
+  `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and the
+  `nexthop` entry in `Cargo.lock` and `src-tauri/fuzz/Cargo.lock`,
 - a new entry in `.release-please-manifest.json`.
 
 The PR is titled `chore(main): release <version>`. The version is
@@ -55,9 +56,10 @@ re-run on the new SHA.
 - `CHANGELOG.md` — does the auto-assembled section match what you
   expect? Reorder or rewrite freely if a commit subject reads badly in
   release-note context.
-- Version files — sanity-check that all four (`package.json`,
+- Version files — sanity-check that all six (`package.json`,
   `package-lock.json`, `src-tauri/Cargo.toml`,
-  `src-tauri/tauri.conf.json`) moved to the same number.
+  `src-tauri/tauri.conf.json`, `Cargo.lock`,
+  `src-tauri/fuzz/Cargo.lock`) moved to the same number.
 - Any other diff lines — release-please occasionally touches its own
   manifest; nothing else should appear.
 

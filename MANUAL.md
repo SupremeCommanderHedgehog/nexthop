@@ -182,7 +182,8 @@ enabled = true   # optional
 
 Inputs run independently. If one fails, for example because its port is in
 use, the others carry on, and `/health` and the Monitoring tab name it. It is
-not retried until the relay is restarted. The process exits with code 1 once
+not retried by itself: change it in the file, switch it off and on, or restart
+the relay. The process exits with code 1 once
 no input is left running.
 
 An input is known by its source's `name`, or by its protocol and address
@@ -508,6 +509,8 @@ else logs a targeted warning naming what needs a restart.
 | Field | Effect timing |
 |-------|----------------|
 | `[rate_limit]` (whole section, including removal) | Applied on the next packet at every destination that falls back to the global bucket. |
+| Adding, removing or switching `[[routes]]` | Only that input starts or stops. The others keep their connections. |
+| `[routes.source]` (any field, including `name`) | That input is stopped and started again with the new settings, which closes its connections and resets its statistics. The others are unaffected. |
 | `[routes.rate_limit]` (whole section, including removal) | Applied on the next packet at every destination of this input without a limit of its own. |
 | `[[routes.destinations]]` `rate_limit` | New private bucket installed; takes effect on the destination's next write. Removing the per-dest entry reverts that destination to its input's bucket, or the global one. |
 | `general.log_level` | Filter is swapped on the underlying `tracing` subscriber; new lines respect the new level immediately. |
@@ -522,11 +525,15 @@ else logs a targeted warning naming what needs a restart.
 
 Identity for matching across reloads is `(protocol, mode, address, cast_mode, multicast_interface, multicast_interface_index, transforms)`. Two entries with the same identity are matched and updated in place; otherwise the old is removed and the new is added.
 
+Everything that is removed gives up its ports before anything new opens one, so
+inputs and destinations can trade ports in one save. If the change leaves no
+input running, for example because the only one now uses a taken port, the
+process exits with code 1 as it would at startup.
+
 ### Restart required
 
 | Field | Why |
 |-------|-----|
-| `[routes.source]` (any field), `enabled`, adding or removing `[[routes]]` | Would force-drop in-flight source connections and re-bind the listening socket. |
 | `general.channel_capacity` | Baked into the bounded `mpsc::channel` at construction; would need to recreate every per-destination queue and drain in-flight messages. |
 | `general.max_payload_size` | Used by source read loops to size buffers and validate payloads — a mid-flight change would skew accounting. |
 | `general.health_port` and `general.health_bind_addr` | Bound once at startup; changing either means listening on a different address, which restart handles cleanly. |

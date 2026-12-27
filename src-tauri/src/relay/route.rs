@@ -6,17 +6,17 @@
 //! so one that fails leaves the others alone.
 
 use super::{
-    build_dest_stats, run_source, spawn_combined_shutdown_rx, DestSupervisor, LiveChannels,
-    LiveStats, SharedLimiter,
+    build_dest_stats, run_source, spawn_combined_shutdown_rx, DestKey, DestSupervisor,
+    LiveChannels, LiveStats, SharedLimiter,
 };
-use crate::config::{EndpointConfig, EndpointMode, RateLimitConfig, RouteConfig};
+use crate::config::{DestConfig, EndpointConfig, EndpointMode, RateLimitConfig, RouteConfig};
 use crate::error::Result;
 use crate::rate_limiter::RateLimiter;
 use crate::stats::Stats;
 use arc_swap::ArcSwap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, RwLock};
-use tokio::sync::{mpsc, watch, Mutex};
+use tokio::sync::{mpsc, watch};
 use tracing::{error, info};
 
 /// What an input is doing.
@@ -61,7 +61,7 @@ impl RouteView {
 }
 
 /// What a runner needs from the relay around it.
-pub(super) struct RouteContext {
+pub(crate) struct RouteContext {
     pub channel_capacity: usize,
     pub max_payload: usize,
     pub stats_interval_secs: Arc<AtomicU64>,
@@ -81,12 +81,78 @@ pub(super) struct RouteRunner {
     pub dest_stats: Vec<Arc<Stats>>,
 }
 
-/// Handles to a started route, for changing it while it runs.
+/// A started route.
 pub(crate) struct RunningRoute {
-    pub label: String,
+    /// As last applied.
+    pub cfg: RouteConfig,
+    pub view: RouteView,
     /// The input's own rate limit, for destinations without one.
-    pub limiter: SharedLimiter,
-    pub supervisor: Arc<Mutex<DestSupervisor>>,
+    limiter: SharedLimiter,
+    pub supervisor: DestSupervisor,
+    stop_tx: Arc<watch::Sender<bool>>,
+    /// Ends when the input does.
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl RunningRoute {
+    /// Whether this input can become `new` while it runs. A change to the
+    /// source takes a new start, and so does any change once it failed.
+    pub fn continues_as(&self, new: &RouteConfig) -> bool {
+        match self.view.state() {
+            RouteState::Failed(_) => self.cfg == *new,
+            _ => self.cfg.source == new.source,
+        }
+    }
+
+    /// Remove the destinations that `new` does not have and that listen on
+    /// a port, so that the port is free for whatever takes it next.
+    pub async fn free_ports(&mut self, new: &RouteConfig) {
+        let kept: Vec<DestConfig> = self
+            .cfg
+            .destinations
+            .iter()
+            .filter(|d| {
+                let key = DestKey::from_cfg(d);
+                d.mode == EndpointMode::Client
+                    || new.destinations.iter().any(|n| DestKey::from_cfg(n) == key)
+            })
+            .cloned()
+            .collect();
+        if kept.len() < self.cfg.destinations.len() {
+            self.supervisor
+                .apply_config(&self.cfg.destinations, &kept)
+                .await;
+            self.cfg.destinations = kept;
+        }
+    }
+
+    /// Apply the rate limit and the destinations of `new`.
+    pub async fn update(&mut self, new: &RouteConfig) {
+        if self.cfg.rate_limit != new.rate_limit {
+            *self.limiter.write().unwrap_or_else(|p| p.into_inner()) =
+                build_limiter(new.rate_limit.as_ref());
+            info!(input = %self.view.label, rate_limit = ?new.rate_limit, "config reloaded: input rate limit updated");
+        }
+        if self.cfg.destinations != new.destinations {
+            self.supervisor
+                .apply_config(&self.cfg.destinations, &new.destinations)
+                .await;
+        }
+        self.cfg = new.clone();
+    }
+
+    /// Stop the input and its destinations, and wait until their ports are
+    /// free.
+    pub async fn stop(self) {
+        let _ = self.stop_tx.send(true);
+        self.finished().await;
+    }
+
+    /// Wait for the end of an input that was told to stop.
+    pub async fn finished(self) {
+        let _ = self.task.await;
+        self.supervisor.finished().await;
+    }
 }
 
 impl RouteRunner {
@@ -111,17 +177,16 @@ impl RouteRunner {
         }
     }
 
-    /// Start the route. The returned task ends when the input does.
-    pub fn start(self, ctx: &RouteContext) -> (RunningRoute, tokio::task::JoinHandle<()>) {
+    pub fn start(self, ctx: &RouteContext) -> RunningRoute {
         let Self {
             cfg,
             view,
             source_stats,
             dest_stats,
         } = self;
-        let label = view.label.clone();
         // Fires when this input ends or the whole relay shuts down.
         let (stop_tx, stop_rx) = watch::channel(false);
+        let stop_tx = Arc::new(stop_tx);
         let shutdown_rx = spawn_combined_shutdown_rx(stop_rx, ctx.shutdown_rx.clone());
 
         // The supervisor owns the reporters of the destinations; this one
@@ -147,10 +212,10 @@ impl RouteRunner {
         .with_route_limiter(Arc::clone(&limiter));
         supervisor.spawn_initial(&cfg.destinations, &dest_stats);
 
-        info!(input = %label, proto = ?cfg.source.protocol, mode = ?cfg.source.mode, "source starting");
+        info!(input = %view.label, proto = ?cfg.source.protocol, mode = ?cfg.source.mode, "source starting");
         let mut stopped = shutdown_rx.clone();
         let source = run_source(
-            cfg.source,
+            cfg.source.clone(),
             live_channels,
             Arc::clone(&source_stats),
             ctx.max_payload,
@@ -165,7 +230,10 @@ impl RouteRunner {
             }
         });
         let ended = ctx.ended.clone();
+        let task_view = view.clone();
+        let stop_outputs = Arc::clone(&stop_tx);
         let task = tokio::spawn(async move {
+            let view = task_view;
             let result = match source.await {
                 Ok(result) => result,
                 Err(e) => Err(std::io::Error::other(format!("the input crashed: {e}")).into()),
@@ -178,17 +246,19 @@ impl RouteRunner {
                     RouteState::Failed(e.to_string())
                 }
             });
-            let _ = stop_tx.send(true);
+            let _ = stop_outputs.send(true);
             let _ = ended.send(result);
             // Writes the final statistics.
             let _ = reporter.await;
         });
-        let running = RunningRoute {
-            label,
+        RunningRoute {
+            cfg,
+            view,
             limiter,
-            supervisor: Arc::new(Mutex::new(supervisor)),
-        };
-        (running, task)
+            supervisor,
+            stop_tx,
+            task,
+        }
     }
 }
 

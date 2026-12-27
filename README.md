@@ -70,7 +70,7 @@ decline.
 - **Multiple destinations** — fan out each input to many endpoints simultaneously
 - **Per-destination overflow policy** — `drop_newest` (default) or `block` (back-pressure)
 - **Token-bucket rate limiting** — configurable bytes/sec cap with burst allowance
-- **Live config reload** — rate limiter updates take effect on the next packet without a restart
+- **Live config reload** — add, remove and change inputs, destinations and rate limits without a restart; whatever did not change keeps its connections
 - **Health endpoint** — optional HTTP `/health`, `/stats`, and Prometheus `/metrics` server for monitoring
 - **Terminal interface + headless** — a form for every setting, live statistics and logs; `--no-gui` for server deployments
 - **Dark / light theme**

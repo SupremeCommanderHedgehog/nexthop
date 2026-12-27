@@ -524,12 +524,18 @@ impl App {
         frame.render_widget(Span::styled(button, theme.accent), button_area);
         self.clickable.push((button_area, Action::StartStop));
 
+        // The marker has its own space, so a long path cannot hide it.
+        let marker = if self.form.is_dirty() {
+            "(unsaved changes) "
+        } else {
+            ""
+        };
+        let [path, marker_area] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(marker.len() as u16)])
+                .areas(path);
         let config_path = format!(" Config: {}", self.controller.config_path().display());
-        let mut path_line = Line::styled(config_path, theme.muted);
-        if self.form.is_dirty() {
-            path_line.push_span(Span::styled("  (unsaved changes)", theme.warn));
-        }
-        frame.render_widget(path_line, path);
+        frame.render_widget(Span::styled(config_path, theme.muted), path);
+        frame.render_widget(Span::styled(marker, theme.warn), marker_area);
 
         let mut x = tabs.x + 1;
         for (tab, title) in TABS {
@@ -828,6 +834,14 @@ mod tests {
         assert!(h.saved_text().contains("name = \"sql q\""));
         assert!(!h.app.form.is_dirty());
         assert!(h.screen(110, 40).contains("Configuration saved."));
+    }
+
+    #[test]
+    fn a_long_config_path_does_not_hide_unsaved_changes() {
+        let mut h = Harness::new(&"long".repeat(30));
+        assert!(!h.screen(80, 24).contains("unsaved"));
+        h.rename_source("x");
+        assert!(h.screen(80, 24).contains("(unsaved changes)"));
     }
 
     #[test]

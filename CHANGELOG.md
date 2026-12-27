@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 While `nexthop` is pre-1.0, **minor** version bumps may include breaking changes;
 **patch** version bumps are backwards-compatible only.
 
+## [0.8.0](https://github.com/SupremeCommanderHedgehog/nexthop/compare/v0.7.0...v0.8.0) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* the desktop GUI and the installers are gone. Running `nexthop` opens the terminal interface, with the same config file. `--no-gui` works as before.
+
+### Features
+
+* replace the desktop GUI with the terminal interface ([8b095dd](https://github.com/SupremeCommanderHedgehog/nexthop/commit/8b095dd213c722baf149d53e6f48693f8c9809e3))
+
 ## [0.7.0](https://github.com/SupremeCommanderHedgehog/nexthop/compare/v0.6.5...v0.7.0) (2026-12-27)
 
 

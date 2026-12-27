@@ -29,11 +29,13 @@ fi
 cp LICENSE.md MANUAL.md config.example.toml "$out/$name/"
 
 cd "$out"
-if command -v zip >/dev/null; then
-  zip -qr "$name.zip" "$name"
-else
+# The Windows runners have neither zip nor unzip.
+if [[ $exe == *.exe ]]; then
   7z a -bso0 "$name.zip" "$name"
+  7z x -bso0 -ocheck "$name.zip"
+else
+  zip -qr "$name.zip" "$name"
+  unzip -q "$name.zip" -d check
 fi
-unzip -q "$name.zip" -d check
 "check/$name/$exe" --version
-unzip -l "$name.zip"
+ls -l "$name.zip" "check/$name"

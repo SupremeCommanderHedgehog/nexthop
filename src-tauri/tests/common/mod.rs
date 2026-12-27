@@ -15,7 +15,7 @@
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How many ports were tried so far. Also held while starting a relay: the
@@ -24,17 +24,29 @@ use std::time::{Duration, Instant};
 /// relay.
 static PORTS_TRIED: Mutex<u16> = Mutex::new(0);
 
-/// A port on `127.0.0.1` that `bind` can open, for the relay to use. Every
-/// test process has its own block of 100, so that tests running side by
-/// side do not get the same one. The blocks lie below the ports that the
-/// system hands out by itself.
+/// The first of a block of 100 ports that belongs to this test process, so
+/// that tests running side by side do not get the same ones. Holding the
+/// first port open claims the block. The blocks lie below the ports that
+/// the system hands out by itself.
+fn port_block() -> u16 {
+    static CLAIM: OnceLock<(TcpListener, u16)> = OnceLock::new();
+    let (_, first) = CLAIM.get_or_init(|| {
+        (0..170)
+            .map(|i| 15_000 + ((std::process::id() + i) % 170) as u16 * 100)
+            .find_map(|port| Some((TcpListener::bind(("127.0.0.1", port)).ok()?, port)))
+            .expect("no block of ports is free")
+    });
+    *first
+}
+
+/// A port on `127.0.0.1` that `bind` can open, for the relay to use.
 fn unused_port(bind: impl Fn(SocketAddr) -> bool) -> u16 {
     let mut tried = PORTS_TRIED.lock().unwrap_or_else(|p| p.into_inner());
-    let block = 15_000 + (std::process::id() % 170) as u16 * 100;
+    let block = port_block();
     loop {
+        *tried += 1;
         assert!(*tried < 100, "no unused port from {block}");
         let port = block + *tried;
-        *tried += 1;
         if bind(([127, 0, 0, 1], port).into()) {
             return port;
         }

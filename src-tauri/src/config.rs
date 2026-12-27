@@ -260,6 +260,11 @@ impl RelayConfig {
         if is_old_format(content) {
             return Err(RelayError::Config(OLD_FORMAT.into()));
         }
+        if has_top_level(content, &["source", "destinations"]) {
+            return Err(RelayError::Config(
+                "[source] and [[destinations]] have to be part of a [[routes]] entry".into(),
+            ));
+        }
         Ok(toml::from_str(content)?)
     }
 
@@ -313,8 +318,36 @@ impl RelayConfig {
 
 /// Whether this is a config from before routes, with one top-level source.
 pub fn is_old_format(content: &str) -> bool {
-    toml::from_str::<toml::Table>(content)
-        .is_ok_and(|t| t.contains_key("source") || t.contains_key("destinations"))
+    has_top_level(content, &["source", "destinations"]) && !has_top_level(content, &["routes"])
+}
+
+fn has_top_level(content: &str, keys: &[&str]) -> bool {
+    toml::from_str::<toml::Table>(content).is_ok_and(|t| keys.iter().any(|k| t.contains_key(*k)))
+}
+
+/// Read a file for nexthop 0.8 or older as a config with a single input.
+#[cfg_attr(not(feature = "tui"), allow(dead_code))]
+pub fn from_old_format(content: &str) -> Result<RelayConfig> {
+    #[derive(Deserialize)]
+    struct OldConfig {
+        general: GeneralConfig,
+        source: EndpointConfig,
+        rate_limit: Option<RateLimitConfig>,
+        destinations: Vec<DestConfig>,
+    }
+    let old: OldConfig = toml::from_str(content)?;
+    let config = RelayConfig {
+        general: old.general,
+        rate_limit: old.rate_limit,
+        routes: vec![RouteConfig {
+            enabled: true,
+            source: old.source,
+            rate_limit: None,
+            destinations: old.destinations,
+        }],
+    };
+    config.validate()?;
+    Ok(config)
 }
 
 fn check_rate_limit(rate: Option<&RateLimitConfig>) -> Result<()> {
@@ -685,6 +718,25 @@ address  = "127.0.0.1:20000"
     }
 
     #[test]
+    fn old_files_convert_without_losing_a_setting() {
+        // The same settings in both forms, with every optional section.
+        let new = "[general]\nlog_level = \"warn\"\nhealth_port = 9000\n\
+                   [rate_limit]\nbytes_per_second = 7\n[[routes]]\n[routes.source]\n\
+                   name = \"in\"\nprotocol = \"udp\"\nmode = \"server\"\n\
+                   address = \"239.1.1.1:1\"\ncast_mode = \"multicast\"\n\
+                   [[routes.destinations]]\nprotocol = \"udp\"\nmode = \"client\"\n\
+                   address = \"127.0.0.1:2\"\noverflow_policy = \"block\"\n\
+                   rate_limit = { bytes_per_second = 9 }\n\
+                   [[routes.destinations.transforms]]\ntype = \"byte_swap_16\"\n\
+                   [[routes.destinations]]\nprotocol = \"tcp\"\nmode = \"server\"\n\
+                   address = \"127.0.0.1:3\"\n";
+        let old = new.replace("[[routes]]\n", "").replace("routes.", "");
+        assert!(is_old_format(&old));
+        let expected = RelayConfig::parse(new).unwrap();
+        assert_eq!(from_old_format(&old).unwrap(), expected);
+    }
+
+    #[test]
     fn old_files_get_an_explanation() {
         let old = "[general]\n[source]\nprotocol = \"udp\"\nmode = \"server\"\n\
                    address = \"127.0.0.1:1\"\n[[destinations]]\nprotocol = \"udp\"\n\
@@ -692,6 +744,15 @@ address  = "127.0.0.1:20000"
         let text = RelayConfig::parse(old).unwrap_err().to_string();
         assert!(text.contains("0.8 and older"), "{text}");
         assert!(!is_old_format(&minimal_cfg("udp", "udp")));
+
+        // Converting a file with both would lose the routes.
+        let both = format!(
+            "{old}{}",
+            minimal_cfg("udp", "udp").replace("[general]", "")
+        );
+        assert!(!is_old_format(&both));
+        let text = RelayConfig::parse(&both).unwrap_err().to_string();
+        assert!(text.contains("part of a [[routes]]"), "{text}");
     }
 
     #[test]

@@ -79,19 +79,29 @@ Tabs, fields and buttons can also be clicked, and the mouse wheel scrolls.
 **Configuration** is a form for every setting in the config file. Only fields that apply are shown, and
 invalid values are marked as you type.
 
+The form shows one input at a time, with its own destinations and rate limit.
+"Show input" at the top switches between them, and the buttons below it add or
+remove one. Saving checks all of them. The general settings and the rate limit
+at the bottom are shared.
+
 | Key | Action |
 |-----|--------|
 | `↑` / `↓`, `Tab` | Move between fields. Typing replaces the field's text; press `←`, `→`, `Home` or `End` first to edit it. |
 | `←` / `→` | Change a choice. |
 | `Enter`, `Space` | Open a pick list, press a button, or show and hide a destination's fields. |
-| `Delete` | Remove a destination (on its summary line) or a transform. |
+| `Delete` | Remove a destination (on its summary line), a transform, or the shown input (on "Show input"). |
 | `Shift` + `↑` / `↓` | On a transform, move it earlier or later in the pipeline. |
 
 Starting the relay saves changes first, and saving needs the relay to be
 stopped. Saving rewrites the file without its comments, so the form asks first if there
 are any.
 
-**Monitoring** shows the live statistics and the log.
+A file from version 0.8 or older is converted when you agree to it. The
+original, with its comments, is kept beside it as `nexthop.toml.bak`. An
+earlier backup is never overwritten; the next one is called `.bak2`.
+
+**Monitoring** shows the live statistics of every input, whether it is
+running, off or failed and why, and the log.
 
 | Key | Action |
 |-----|--------|

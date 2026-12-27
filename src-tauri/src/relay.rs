@@ -7,6 +7,7 @@
 
 //! Relay engine: wires sources to destinations via per-destination mpsc channels.
 
+mod route;
 mod transforms;
 
 use crate::config::*;
@@ -16,6 +17,7 @@ use crate::stats::Stats;
 use crate::transport;
 use arc_swap::ArcSwap;
 use bytes::Bytes;
+use route::{RouteContext, RouteRunner};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::SocketAddr;
@@ -594,12 +596,10 @@ pub struct Relay {
     /// without restarting the reporters.
     stats_interval_secs: Arc<AtomicU64>,
     log_setter: LogLevelSetter,
+    /// The starting statistics, for tests. The live view is `live_stats`.
+    #[cfg(test)]
     pub source_stats: Arc<Stats>,
-    /// Startup snapshot of per-destination `Stats`, in config order.
-    /// After `run()` starts and the supervisor has handled a hot-reload
-    /// add/remove, the canonical view lives in `live_stats`; this field
-    /// stays as the initial set so tests can read it from a
-    /// not-yet-started `Relay`.
+    #[cfg(test)]
     pub dest_stats: Vec<Arc<Stats>>,
     /// Lock-free view consumed by the interface. Source stats
     /// first, then each destination in current config order. The
@@ -607,7 +607,7 @@ pub struct Relay {
     /// or removed, so the interface always reflects the live set without any
     /// per-poll coordination.
     pub live_stats: LiveStats,
-    live_channels: LiveChannels,
+    route: RouteRunner,
     shutdown_tx: Arc<watch::Sender<bool>>,
     shutdown_rx: watch::Receiver<bool>,
 }
@@ -628,47 +628,20 @@ impl Relay {
             .rate_limit
             .as_ref()
             .map(|rl| Arc::new(RateLimiter::new(rl.bytes_per_second, rl.burst_size)));
-        let src_local = if config.source.mode == EndpointMode::Server {
-            config.source.address.clone()
-        } else {
-            "(auto)".to_string()
-        };
-        let src_peer = if config.source.mode == EndpointMode::Client {
-            config.source.address.clone()
-        } else {
-            "(any)".to_string()
-        };
-        let source_stats = Arc::new(Stats::new(
-            format!("source({})", config.source.display_name()),
-            src_local,
-            src_peer,
-        ));
-        let dest_stats: Vec<Arc<Stats>> = config
-            .destinations
-            .iter()
-            .map(|d| Arc::new(build_dest_stats(d)))
-            .collect();
+        let route = RouteRunner::new(config.source.clone(), config.destinations.clone());
         let stats_interval_secs = Arc::new(AtomicU64::new(config.general.stats_interval_secs));
-        // Live channels start empty; the supervisor populates them inside
-        // `run()` once it has a tokio runtime to spawn destinations into.
-        // Live stats can be pre-populated because Stats are pure data — the
-        // tests can read the initial set from `Relay::new` before
-        // `run()` starts.
-        let live_channels: LiveChannels = Arc::new(ArcSwap::from_pointee(Vec::new()));
-        let initial_stats_view: Vec<Arc<Stats>> = std::iter::once(Arc::clone(&source_stats))
-            .chain(dest_stats.iter().cloned())
-            .collect();
-        let live_stats: LiveStats = Arc::new(ArcSwap::from_pointee(initial_stats_view));
         Self {
             config_path,
             config,
             limiter: Arc::new(RwLock::new(limiter_val)),
             stats_interval_secs,
             log_setter,
-            source_stats,
-            dest_stats,
-            live_stats,
-            live_channels,
+            #[cfg(test)]
+            source_stats: Arc::clone(&route.source_stats),
+            #[cfg(test)]
+            dest_stats: route.dest_stats.clone(),
+            live_stats: Arc::clone(&route.live_stats),
+            route,
             shutdown_tx: Arc::new(shutdown_tx),
             shutdown_rx,
         }
@@ -682,34 +655,14 @@ impl Relay {
     }
 
     pub async fn run(self) -> Result<()> {
-        let max_payload = self.config.general.max_payload_size;
-        let cap = self.config.general.channel_capacity;
-
-        let mut task_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
-
-        // Per-source stats reporter. The supervisor owns the per-dest
-        // reporters; this one just covers the source endpoint.
-        let src_name = self.config.source.display_name();
-        let source_stats = Arc::clone(&self.source_stats);
-        task_handles.push(tokio::spawn(crate::stats::run_reporter(
-            Arc::clone(&source_stats),
-            Arc::clone(&self.stats_interval_secs),
-            self.shutdown_rx.clone(),
-        )));
-
-        // Build and seed the destination supervisor before spawning the
-        // source so the source's first packet sees the full live set.
-        let mut supervisor = DestSupervisor::new(
-            Arc::clone(&self.source_stats),
-            Arc::clone(&self.live_channels),
-            Arc::clone(&self.live_stats),
-            cap,
-            Arc::clone(&self.stats_interval_secs),
-            Arc::clone(&self.limiter),
-            self.shutdown_rx.clone(),
-        );
-        supervisor.spawn_initial(&self.config.destinations, &self.dest_stats);
-        let supervisor = Arc::new(tokio::sync::Mutex::new(supervisor));
+        let running = self.route.start(&RouteContext {
+            channel_capacity: self.config.general.channel_capacity,
+            max_payload: self.config.general.max_payload_size,
+            stats_interval_secs: Arc::clone(&self.stats_interval_secs),
+            global_limiter: Arc::clone(&self.limiter),
+            shutdown_rx: self.shutdown_rx.clone(),
+        });
+        let mut task_handles = vec![running.reporter];
 
         // Config hot-reload watcher — wrap startup config so the watcher can
         // track the last-reloaded baseline rather than comparing forever against
@@ -718,7 +671,7 @@ impl Relay {
         let hot_ctx = HotReloadCtx {
             limiter: Arc::clone(&self.limiter),
             stats_interval_secs: Arc::clone(&self.stats_interval_secs),
-            supervisor: Arc::clone(&supervisor),
+            supervisor: running.supervisor,
             log_setter: Arc::clone(&self.log_setter),
         };
         task_handles.push(spawn_config_watcher(
@@ -737,18 +690,8 @@ impl Relay {
             ));
         }
 
-        info!(source = %src_name, proto = ?self.config.source.protocol, mode = ?self.config.source.mode, "source starting");
-
-        let source_fut = run_source(
-            self.config.source.clone(),
-            Arc::clone(&self.live_channels),
-            Arc::clone(&source_stats),
-            max_payload,
-            self.shutdown_rx.clone(),
-        );
-
         let outcome = tokio::select! {
-            res = source_fut => {
+            res = running.source => {
                 if let Err(e) = &res {
                     error!(error = %e, "source stopped with error");
                 }

@@ -223,6 +223,11 @@ pub fn shows_multicast_fields(endpoint: &EndpointConfig) -> bool {
     endpoint.cast_mode == CastMode::Multicast
 }
 
+/// Whether the endpoint's address is an IPv6 one.
+pub fn is_ipv6(endpoint: &EndpointConfig) -> bool {
+    split_address(&endpoint.address).0.contains(':')
+}
+
 pub fn shows_reconnect_delay(endpoint: &EndpointConfig) -> bool {
     endpoint.mode == EndpointMode::Client
 }

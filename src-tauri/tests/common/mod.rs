@@ -13,27 +13,40 @@
 #![allow(dead_code)]
 
 use std::io::Write;
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Pick an OS-assigned free port on `127.0.0.1` and immediately drop
-/// the binder so the relay can rebind. There is a small race window
-/// between drop and rebind, but for a single-test process on loopback
-/// it is rare enough in practice that we accept it instead of running
-/// a coordination dance.
+/// How many ports were tried so far. Also held while starting a relay: the
+/// new process inherits every open socket until it has loaded, and a
+/// listener kept alive that way would accept a connection meant for the
+/// relay.
+static PORTS_TRIED: Mutex<u16> = Mutex::new(0);
+
+/// A port on `127.0.0.1` that `bind` can open, for the relay to use. Every
+/// test process has its own block of 100, so that tests running side by
+/// side do not get the same one. The blocks lie below the ports that the
+/// system hands out by itself.
+fn unused_port(bind: impl Fn(SocketAddr) -> bool) -> u16 {
+    let mut tried = PORTS_TRIED.lock().unwrap_or_else(|p| p.into_inner());
+    let block = 15_000 + (std::process::id() % 170) as u16 * 100;
+    loop {
+        assert!(*tried < 100, "no unused port from {block}");
+        let port = block + *tried;
+        *tried += 1;
+        if bind(([127, 0, 0, 1], port).into()) {
+            return port;
+        }
+    }
+}
+
 pub fn ephemeral_udp_port() -> u16 {
-    let s = UdpSocket::bind("127.0.0.1:0").expect("bind ephemeral UDP");
-    let p = s.local_addr().expect("local_addr").port();
-    drop(s);
-    p
+    unused_port(|addr| UdpSocket::bind(addr).is_ok())
 }
 
 pub fn ephemeral_tcp_port() -> u16 {
-    let s = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral TCP");
-    let p = s.local_addr().expect("local_addr").port();
-    drop(s);
-    p
+    unused_port(|addr| TcpListener::bind(addr).is_ok())
 }
 
 /// A description of one endpoint for [`write_config`]. Used for both
@@ -199,6 +212,7 @@ address = "{}"
 /// pipes when the test ends.
 pub fn spawn_relay(config_path: &std::path::Path) -> Child {
     let bin = env!("CARGO_BIN_EXE_nexthop");
+    let _no_port_probes = PORTS_TRIED.lock().unwrap_or_else(|p| p.into_inner());
     Command::new(bin)
         .arg("--no-gui")
         .arg("--config")

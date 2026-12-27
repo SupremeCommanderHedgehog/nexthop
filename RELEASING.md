@@ -71,13 +71,15 @@ fresh release PR for the next cycle.
 
 release-please tags the merge commit as `v<version>`, publishes the
 GitHub release with the CHANGELOG section as its body, and starts
-`release.yml`. That builds one zip per platform and attaches them with
-their `SHA256SUMS` and the SBOMs. Check that the run succeeded and that
-all six files are there; `gh workflow run release.yml -f tag=v<version>`
-repeats it.
+`release.yml` on the tag. That builds one zip per platform, attests
+them, and attaches them with their `SHA256SUMS` and the SBOMs. Check that
+the run succeeded, that all six files are there, and that a downloaded
+zip passes `gh attestation verify <zip> --repo
+SupremeCommanderHedgehog/nexthop`. To repeat the build, run
+`gh workflow run release.yml --ref v<version>`.
 
 To try the packaging without publishing anything, run the workflow
-without a tag: `gh workflow run release.yml --ref <branch>`.
+on a branch: `gh workflow run release.yml --ref <branch>`.
 
 ---
 

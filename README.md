@@ -31,6 +31,14 @@ shasum -a 256 --check --ignore-missing SHA256SUMS  # macOS
 Get-FileHash nexthop-*.zip                         # Windows (PowerShell)
 ```
 
+The checksums show that a download is intact. To check that it was built from this
+repository's source by its release workflow, use the
+[GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify nexthop-*.zip --repo SupremeCommanderHedgehog/nexthop
+```
+
 The programs are not signed, so the system may warn about them:
 
 - **Windows** — SmartScreen: choose **More info**, then **Run anyway**.

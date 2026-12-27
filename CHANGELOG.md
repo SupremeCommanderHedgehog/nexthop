@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 While `nexthop` is pre-1.0, **minor** version bumps may include breaking changes;
 **patch** version bumps are backwards-compatible only.
 
+## [0.9.0](https://github.com/SupremeCommanderHedgehog/nexthop/compare/v0.8.0...v0.9.0) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **relay:** a config with a top-level `[source]` and `[[destinations]]` is no longer accepted. The terminal interface offers to convert it and keeps the original; `--no-gui` exits with a message. See [Files from version 0.8 and older](https://github.com/SupremeCommanderHedgehog/nexthop/blob/v0.9.0/MANUAL.md#files-from-version-08-and-older).
+* **relay:** the process keeps running while at least one input does. A failed input is reported by `/health` as `degraded`, still with status 200.
+
+### Features
+
+* **relay:** several inputs, each with its own outputs and optionally its own rate limit; `/stats` gains a `route` field and `/metrics` a `route` label ([bdb1ed0](https://github.com/SupremeCommanderHedgehog/nexthop/commit/bdb1ed018254c0e398c155c85558a88af0f4f6c9)), refs [#256](https://github.com/SupremeCommanderHedgehog/nexthop/issues/256)
+* **relay:** add, remove and change inputs while running, without disturbing the others ([5a72d1a](https://github.com/SupremeCommanderHedgehog/nexthop/commit/5a72d1a289428f5d7001de0ad14a0e36b63b785e)), refs [#256](https://github.com/SupremeCommanderHedgehog/nexthop/issues/256)
+* **tui:** edit several inputs, see their state on the Monitoring tab, and convert old config files ([434208a](https://github.com/SupremeCommanderHedgehog/nexthop/commit/434208ab307943a1e9b3af10b645fbb0acf3a4bf)), refs [#256](https://github.com/SupremeCommanderHedgehog/nexthop/issues/256)
+
 ## [0.8.0](https://github.com/SupremeCommanderHedgehog/nexthop/compare/v0.7.0...v0.8.0) (2026-12-27)
 
 

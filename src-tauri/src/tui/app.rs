@@ -653,7 +653,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let controller = RelayController::new(dir.join("nexthop.toml"));
             let mut config = form::default_config();
-            config.source.address = "127.0.0.1:0".into();
+            config.routes[0].source.address = "127.0.0.1:0".into();
             controller.save_config(&config).unwrap();
             let runtime = Runtime::new().unwrap();
             let (tx, events) = channel();
@@ -748,8 +748,8 @@ mod tests {
         let mut h = Harness::new("failure");
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut config = form::default_config();
-        config.source.protocol = Protocol::Tcp;
-        config.source.address = taken.local_addr().unwrap().to_string();
+        config.routes[0].source.protocol = Protocol::Tcp;
+        config.routes[0].source.address = taken.local_addr().unwrap().to_string();
         h.app.controller.save_config(&config).unwrap();
         h.key(KeyCode::Char('s'));
         h.wait_for_exit();

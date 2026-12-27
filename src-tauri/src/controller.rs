@@ -8,15 +8,18 @@
 
 use crate::config::{self, RelayConfig};
 use crate::form;
-use crate::relay::{noop_log_setter, LiveStats, LogLevelSetter, Relay};
+use crate::relay::{noop_log_setter, LiveRoutes, LogLevelSetter, Relay, RouteState};
 use crate::stats::StatsSnapshot;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 
-/// One consistent reading of every endpoint's counters.
-pub struct StatsPayload {
-    pub source: StatsSnapshot,
+/// One consistent reading of an input and its outputs.
+pub struct RouteStats {
+    pub label: String,
+    pub state: RouteState,
+    /// `None` when the input is switched off.
+    pub source: Option<StatsSnapshot>,
     pub destinations: Vec<StatsSnapshot>,
 }
 
@@ -26,9 +29,7 @@ struct Run {
     /// without clobbering a newer one.
     id: String,
     shutdown_tx: Arc<watch::Sender<bool>>,
-    /// Source stats first, then each destination in current config
-    /// order. The supervisor swaps the inner Vec on every add/remove.
-    live_stats: LiveStats,
+    live_routes: LiveRoutes,
 }
 
 type RunSlot = Arc<Mutex<Option<Run>>>;
@@ -153,7 +154,7 @@ impl RelayController {
         let new_run = Run {
             id: run_id.clone(),
             shutdown_tx: relay.shutdown_sender(),
-            live_stats: Arc::clone(&relay.live_stats),
+            live_routes: Arc::clone(&relay.live_routes),
         };
         let exit = ExitGuard {
             run: Arc::clone(&self.run),
@@ -187,15 +188,22 @@ impl RelayController {
         lock(&self.run).as_ref().map(|r| r.id.clone())
     }
 
-    pub fn stats(&self) -> Result<StatsPayload, String> {
+    /// Every input in config order.
+    pub fn stats(&self) -> Result<Vec<RouteStats>, String> {
         let run = lock(&self.run);
         let run = run.as_ref().ok_or("relay is not running")?;
-        let live = run.live_stats.load_full();
-        let (source, destinations) = live.split_first().ok_or("relay is starting up")?;
-        Ok(StatsPayload {
-            source: source.snapshot(),
-            destinations: destinations.iter().map(|s| s.snapshot()).collect(),
-        })
+        let routes = run.live_routes.load();
+        let read = routes.iter().map(|route| {
+            let stats = route.stats.load();
+            let mut snapshots = stats.iter().map(|s| s.snapshot());
+            RouteStats {
+                label: route.label.clone(),
+                state: route.state(),
+                source: snapshots.next(),
+                destinations: snapshots.collect(),
+            }
+        });
+        Ok(read.collect())
     }
 }
 
@@ -226,7 +234,7 @@ mod tests {
 
     fn loopback_config() -> RelayConfig {
         let mut cfg = form::default_config();
-        cfg.source.address = "127.0.0.1:0".into();
+        cfg.routes[0].source.address = "127.0.0.1:0".into();
         cfg
     }
 
@@ -253,7 +261,7 @@ mod tests {
         c.start(&Handle::current(), loopback_config(), "a".into(), on_exit)
             .unwrap();
         assert_eq!(c.run_id().as_deref(), Some("a"));
-        assert_eq!(c.stats().unwrap().destinations.len(), 1);
+        assert_eq!(c.stats().unwrap()[0].destinations.len(), 1);
 
         let second = c.start(&Handle::current(), loopback_config(), "b".into(), |_| {});
         assert_eq!(second.unwrap_err(), "relay is already running");
@@ -269,8 +277,8 @@ mod tests {
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let f = Fixture::new("bind");
         let mut cfg = loopback_config();
-        cfg.source.protocol = config::Protocol::Tcp;
-        cfg.source.address = taken.local_addr().unwrap().to_string();
+        cfg.routes[0].source.protocol = config::Protocol::Tcp;
+        cfg.routes[0].source.address = taken.local_addr().unwrap().to_string();
         let (on_exit, exited) = exit_channel();
         f.0.start(&Handle::current(), cfg, "a".into(), on_exit)
             .unwrap();
@@ -326,7 +334,7 @@ mod tests {
     fn invalid_config_is_neither_saved_nor_started() {
         let f = Fixture::new("invalid");
         let mut cfg = loopback_config();
-        cfg.destinations.clear();
+        cfg.routes[0].destinations.clear();
         assert!(f.0.save_config(&cfg).is_err());
         assert!(!f.0.config_path.exists());
     }

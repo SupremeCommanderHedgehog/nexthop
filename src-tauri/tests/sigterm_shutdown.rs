@@ -18,12 +18,14 @@ const CONFIG: &str = r#"
 log_level = "info"
 stats_interval_secs = 60
 
-[source]
+[[routes]]
+
+[routes.source]
 protocol = "udp"
 mode = "server"
 address = "127.0.0.1:0"
 
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode = "client"
 address = "127.0.0.1:1"

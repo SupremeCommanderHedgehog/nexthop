@@ -54,11 +54,12 @@ Concretely, that means **all** of:
 - `[general]` — `log_level`, `stats_interval_secs`,
   `channel_capacity`, `max_payload_size`, `health_port`,
   `health_bind_addr`.
-- `[source]` — `name`, `protocol`, `mode`, `address`, `cast_mode`,
+- `[[routes]]` — `enabled`.
+- `[routes.source]` — `name`, `protocol`, `mode`, `address`, `cast_mode`,
   `multicast_interface`, `multicast_interface_index`,
   `multicast_ttl`, `reconnect_delay_ms`.
-- `[rate_limit]` — `bytes_per_second`, `burst_size`.
-- `[[destinations]]` — every key the source table has, plus
+- `[rate_limit]` and `[routes.rate_limit]` — `bytes_per_second`, `burst_size`.
+- `[[routes.destinations]]` — every key the source table has, plus
   `overflow_policy`, `rate_limit` (inline-table form), and
   `transforms` (an ordered array-of-tables, each entry tagged with a
   `type` discriminator and carrying its own transform-specific
@@ -94,10 +95,10 @@ section are part of the contract:
 - The `Content-Type` of each response.
 - The JSON object shape returned by `/stats`: every field name, its
   type, and its semantics. Per-endpoint snapshots are an array;
-  ordering inside the array is source-first then destinations in
-  config order.
+  inputs come in config order, each as its source and then its
+  destinations in config order.
 - The Prometheus text-exposition layout returned by `/metrics`: the
-  metric names, the label names (`endpoint`), the metric types
+  metric names, the label names (`endpoint`, `route`), the metric types
   (counter / gauge), and the units encoded in the metric names
   (`_bytes_total`, `_seconds`, etc.).
 - HTTP status codes for the documented paths.
@@ -124,7 +125,7 @@ The headless binary's documented exit codes are part of the contract:
 | Code | Meaning |
 |------|---------|
 | `0`  | Relay started, ran, and shut down cleanly (via SIGINT, SIGTERM, or end-of-stream from a TCP-client source). |
-| `1`  | Fatal error before or during relay startup — config failed to load or validate, source bind failed, or the relay terminated with an unrecoverable runtime error. The error is logged before exit. |
+| `1`  | Fatal error before or during relay startup — config failed to load or validate, or no input is left running (for example, every source failed to bind). While at least one input runs, a failed one is reported by `/health` instead. The error is logged before exit. |
 | `2`  | The terminal interface was requested (no `--no-gui`) without an interactive terminal, or in a build without the `tui` feature; a fatal message is printed to stderr. Also: the command line was invalid. |
 
 Process supervisors (systemd, k8s, docker) can rely on these codes:

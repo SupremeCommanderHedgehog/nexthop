@@ -17,7 +17,8 @@ use crate::stats::Stats;
 use crate::transport;
 use arc_swap::ArcSwap;
 use bytes::Bytes;
-use route::{RouteContext, RouteRunner};
+use route::{build_limiter, RouteContext, RouteRunner, RunningRoute};
+pub use route::{LiveRoutes, RouteState, RouteView};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::SocketAddr;
@@ -76,8 +77,7 @@ impl DestKey {
 /// `load_full()` once per packet to get a stable snapshot.
 pub(crate) type LiveChannels = Arc<ArcSwap<Vec<DestChannel>>>;
 
-/// Same lock-free pattern for the per-endpoint stats list the interface reads
-/// through `commands::get_stats`. Order is: source first, then each
+/// Same lock-free pattern for one input's statistics. Order is: source first, then each
 /// destination in current config order.
 pub type LiveStats = Arc<ArcSwap<Vec<Arc<Stats>>>>;
 
@@ -98,6 +98,8 @@ pub struct DestRuntime {
     /// destination falls back to the global limiter (see
     /// `effective_limiter`).
     private_limiter: RwLock<Option<Arc<RateLimiter>>>,
+    /// The input's own limit, used before the global one.
+    route_limiter: SharedLimiter,
 }
 
 // Numeric encoding of OverflowPolicy for atomic storage.
@@ -131,7 +133,13 @@ impl DestRuntime {
             policy: AtomicU8::new(policy_to_u8(policy)),
             reconnect_delay_ms: AtomicU64::new(reconnect_delay_ms),
             private_limiter: RwLock::new(private_limiter),
+            route_limiter: SharedLimiter::default(),
         }
+    }
+
+    fn with_route_limiter(mut self, limiter: SharedLimiter) -> Self {
+        self.route_limiter = limiter;
+        self
     }
 
     pub fn policy(&self) -> OverflowPolicy {
@@ -163,20 +171,17 @@ impl DestRuntime {
     }
 
     /// Resolve the limiter the destination task should acquire from for
-    /// the next write. The per-destination override wins; otherwise we
-    /// fall back to the shared global limiter (which may itself be
-    /// empty). Both reads clone the inner `Arc` so we never hold a
+    /// the next write. The per-destination override wins, then the
+    /// input's limiter, then the shared global one (which may itself be
+    /// empty). The reads clone the inner `Arc` so we never hold a
     /// `RwLockReadGuard` across an `.await`.
     pub fn effective_limiter(&self, global: &SharedLimiter) -> Option<Arc<RateLimiter>> {
-        let priv_slot = self
-            .private_limiter
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        if priv_slot.is_some() {
-            return priv_slot;
-        }
-        global.read().unwrap_or_else(|p| p.into_inner()).clone()
+        let read = |slot: &RwLock<Option<Arc<RateLimiter>>>| {
+            slot.read().unwrap_or_else(|p| p.into_inner()).clone()
+        };
+        read(&self.private_limiter)
+            .or_else(|| read(&self.route_limiter))
+            .or_else(|| read(global))
     }
 }
 
@@ -245,6 +250,7 @@ pub(crate) struct DestSupervisor {
     /// so a hot-reload swap on `global` reaches every destination
     /// without a per-task message.
     global_limiter: SharedLimiter,
+    route_limiter: SharedLimiter,
     global_shutdown_rx: watch::Receiver<bool>,
 }
 
@@ -266,19 +272,30 @@ impl DestSupervisor {
             channel_capacity,
             stats_interval_secs,
             global_limiter,
+            route_limiter: SharedLimiter::default(),
             global_shutdown_rx,
         }
+    }
+
+    /// Give destinations without a limit of their own this one, ahead of
+    /// the global limit.
+    fn with_route_limiter(mut self, limiter: SharedLimiter) -> Self {
+        self.route_limiter = limiter;
+        self
     }
 
     /// Insert a destination into the live set, spawning its task.
     /// Caller is responsible for rebuilding live_channels / live_stats
     /// after a batch of inserts via [`rebuild_views`].
     fn spawn_entry(&self, cfg: DestConfig, stats: Arc<Stats>) -> DestEntry {
-        let runtime = Arc::new(DestRuntime::new(
-            cfg.overflow_policy,
-            cfg.reconnect_delay_ms.unwrap_or(2000),
-            cfg.rate_limit.as_ref(),
-        ));
+        let runtime = Arc::new(
+            DestRuntime::new(
+                cfg.overflow_policy,
+                cfg.reconnect_delay_ms.unwrap_or(2000),
+                cfg.rate_limit.as_ref(),
+            )
+            .with_route_limiter(Arc::clone(&self.route_limiter)),
+        );
         let (per_tx, per_rx) = watch::channel(false);
         let shutdown_tx = Arc::new(per_tx);
         // Combine the per-destination shutdown with the global one: the
@@ -440,7 +457,7 @@ impl DestSupervisor {
                 continue;
             };
             info!(dest = %new_cfg.display_name(), "config reloaded: destination added");
-            let stats = Arc::new(build_dest_stats(new_cfg));
+            let stats = Arc::new(build_dest_stats(new_cfg).with_route(&self.source_stats.route));
             let entry = self.spawn_entry((*new_cfg).clone(), stats);
             self.entries.insert(key.clone(), entry);
         }
@@ -601,13 +618,10 @@ pub struct Relay {
     pub source_stats: Arc<Stats>,
     #[cfg(test)]
     pub dest_stats: Vec<Arc<Stats>>,
-    /// Lock-free view consumed by the interface. Source stats
-    /// first, then each destination in current config order. The
-    /// supervisor swaps the inner `Vec` whenever destinations are added
-    /// or removed, so the interface always reflects the live set without any
-    /// per-poll coordination.
-    pub live_stats: LiveStats,
-    route: RouteRunner,
+    /// Every input in config order, for the interface and the HTTP server.
+    pub live_routes: LiveRoutes,
+    /// The inputs that are switched on.
+    routes: Vec<RouteRunner>,
     shutdown_tx: Arc<watch::Sender<bool>>,
     shutdown_rx: watch::Receiver<bool>,
 }
@@ -624,11 +638,18 @@ impl Relay {
         log_setter: LogLevelSetter,
     ) -> Self {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let limiter_val = config
-            .rate_limit
-            .as_ref()
-            .map(|rl| Arc::new(RateLimiter::new(rl.bytes_per_second, rl.burst_size)));
-        let route = RouteRunner::new(config.source.clone(), config.destinations.clone());
+        let limiter_val = build_limiter(config.rate_limit.as_ref());
+        let mut routes = Vec::new();
+        let mut views = Vec::new();
+        for route in &config.routes {
+            if route.enabled {
+                let runner = RouteRunner::new(route.clone());
+                views.push(runner.view.clone());
+                routes.push(runner);
+            } else {
+                views.push(RouteView::new(route.label(), RouteState::Off, Vec::new()));
+            }
+        }
         let stats_interval_secs = Arc::new(AtomicU64::new(config.general.stats_interval_secs));
         Self {
             config_path,
@@ -637,11 +658,11 @@ impl Relay {
             stats_interval_secs,
             log_setter,
             #[cfg(test)]
-            source_stats: Arc::clone(&route.source_stats),
+            source_stats: Arc::clone(&routes[0].source_stats),
             #[cfg(test)]
-            dest_stats: route.dest_stats.clone(),
-            live_stats: Arc::clone(&route.live_stats),
-            route,
+            dest_stats: routes[0].dest_stats.clone(),
+            live_routes: Arc::new(ArcSwap::from_pointee(views)),
+            routes,
             shutdown_tx: Arc::new(shutdown_tx),
             shutdown_rx,
         }
@@ -655,14 +676,17 @@ impl Relay {
     }
 
     pub async fn run(self) -> Result<()> {
-        let running = self.route.start(&RouteContext {
+        let (ended, mut ended_rx) = mpsc::unbounded_channel();
+        let ctx = RouteContext {
             channel_capacity: self.config.general.channel_capacity,
             max_payload: self.config.general.max_payload_size,
             stats_interval_secs: Arc::clone(&self.stats_interval_secs),
             global_limiter: Arc::clone(&self.limiter),
             shutdown_rx: self.shutdown_rx.clone(),
-        });
-        let mut task_handles = vec![running.reporter];
+            ended,
+        };
+        let (routes, mut task_handles): (Vec<_>, Vec<_>) =
+            self.routes.into_iter().map(|r| r.start(&ctx)).unzip();
 
         // Config hot-reload watcher — wrap startup config so the watcher can
         // track the last-reloaded baseline rather than comparing forever against
@@ -671,7 +695,7 @@ impl Relay {
         let hot_ctx = HotReloadCtx {
             limiter: Arc::clone(&self.limiter),
             stats_interval_secs: Arc::clone(&self.stats_interval_secs),
-            supervisor: running.supervisor,
+            routes,
             log_setter: Arc::clone(&self.log_setter),
         };
         task_handles.push(spawn_config_watcher(
@@ -685,18 +709,13 @@ impl Relay {
             task_handles.push(spawn_health_server(
                 port,
                 self.config.general.health_bind_addr.clone(),
-                Arc::clone(&self.live_stats),
+                Arc::clone(&self.live_routes),
                 self.shutdown_rx.clone(),
             ));
         }
 
         let outcome = tokio::select! {
-            res = running.source => {
-                if let Err(e) = &res {
-                    error!(error = %e, "source stopped with error");
-                }
-                res
-            }
+            res = last_input_to_end(&mut ended_rx, &self.live_routes) => res,
             sig = wait_for_shutdown_signal() => {
                 info!(signal = sig, "received shutdown signal, shutting down");
                 Ok(())
@@ -717,8 +736,23 @@ impl Relay {
 }
 
 // ════════════════════════════════════════════════════════════════════
-//  Shutdown signals
+//  Shutdown
 // ════════════════════════════════════════════════════════════════════
+
+/// Wait until no input is running, and return how the last one ended. An
+/// input that failed earlier does not count, since the others carried on.
+async fn last_input_to_end(
+    ended: &mut mpsc::UnboundedReceiver<Result<()>>,
+    routes: &LiveRoutes,
+) -> Result<()> {
+    while let Some(result) = ended.recv().await {
+        let routes = routes.load();
+        if !routes.iter().any(|r| r.state() == RouteState::Running) {
+            return result;
+        }
+    }
+    Ok(())
+}
 
 /// Wait for an OS shutdown signal and return its name for logging.
 ///
@@ -758,7 +792,7 @@ pub async fn wait_for_shutdown_signal() -> &'static str {
 pub(crate) struct HotReloadCtx {
     pub limiter: SharedLimiter,
     pub stats_interval_secs: Arc<AtomicU64>,
-    pub supervisor: Arc<tokio::sync::Mutex<DestSupervisor>>,
+    pub routes: Vec<RunningRoute>,
     pub log_setter: LogLevelSetter,
 }
 
@@ -877,7 +911,7 @@ async fn bind_health_listener(addr: SocketAddr) -> std::io::Result<tokio::net::T
 fn spawn_health_server(
     port: u16,
     bind_addr: Option<String>,
-    live_stats: LiveStats,
+    live_routes: LiveRoutes,
     shutdown: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -899,7 +933,7 @@ fn spawn_health_server(
             );
 
             let sem = Arc::clone(&sem);
-            let live_stats = Arc::clone(&live_stats);
+            let live_routes = Arc::clone(&live_routes);
             let mut sd = shutdown.clone();
             subtasks.push(tokio::spawn(async move {
                 loop {
@@ -909,7 +943,7 @@ fn spawn_health_server(
                                 Ok((stream, _)) => {
                                     match Arc::clone(&sem).try_acquire_owned() {
                                         Ok(permit) => {
-                                            let stats = Arc::clone(&live_stats);
+                                            let stats = Arc::clone(&live_routes);
                                             tokio::spawn(async move {
                                                 handle_health_request(stream, stats).await;
                                                 drop(permit);
@@ -939,18 +973,23 @@ fn spawn_health_server(
     })
 }
 
-async fn handle_health_request(stream: tokio::net::TcpStream, live_stats: LiveStats) {
+async fn handle_health_request(stream: tokio::net::TcpStream, live_routes: LiveRoutes) {
     // Drop the connection if the client stalls during request or response.
     let _ = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        serve_health_request(stream, live_stats),
+        serve_health_request(stream, live_routes),
     )
     .await;
 }
 
-async fn serve_health_request(stream: tokio::net::TcpStream, live_stats: LiveStats) {
-    let all_stats = live_stats.load_full();
-    let all_stats: &[Arc<Stats>] = all_stats.as_slice();
+async fn serve_health_request(stream: tokio::net::TcpStream, live_routes: LiveRoutes) {
+    let routes = live_routes.load_full();
+    let snapshots = || -> Vec<_> {
+        let stats = routes.iter().map(|r| r.stats.load_full());
+        stats
+            .flat_map(|s| s.iter().map(|s| s.snapshot()).collect::<Vec<_>>())
+            .collect()
+    };
     let (reader_half, mut writer) = stream.into_split();
     let mut reader = tokio::io::BufReader::new(reader_half);
 
@@ -974,30 +1013,20 @@ async fn serve_health_request(stream: tokio::net::TcpStream, live_stats: LiveSta
     let path = raw_path.split('?').next().unwrap_or("/");
 
     let (status, content_type, body) = match path {
-        "/health" => (
+        "/health" => ("200 OK", "application/json", health_body(&routes)),
+        "/stats" => match serde_json::to_string(&snapshots()) {
+            Ok(json) => ("200 OK", "application/json", json),
+            Err(_) => (
+                "500 Internal Server Error",
+                "application/json",
+                r#"{"error":"serialize failed"}"#.to_string(),
+            ),
+        },
+        "/metrics" => (
             "200 OK",
-            "application/json",
-            r#"{"status":"ok"}"#.to_string(),
+            "text/plain; version=0.0.4; charset=utf-8",
+            crate::stats::render_prometheus(&snapshots()),
         ),
-        "/stats" => {
-            let snapshots: Vec<_> = all_stats.iter().map(|s| s.snapshot()).collect();
-            match serde_json::to_string(&snapshots) {
-                Ok(json) => ("200 OK", "application/json", json),
-                Err(_) => (
-                    "500 Internal Server Error",
-                    "application/json",
-                    r#"{"error":"serialize failed"}"#.to_string(),
-                ),
-            }
-        }
-        "/metrics" => {
-            let snapshots: Vec<_> = all_stats.iter().map(|s| s.snapshot()).collect();
-            (
-                "200 OK",
-                "text/plain; version=0.0.4; charset=utf-8",
-                crate::stats::render_prometheus(&snapshots),
-            )
-        }
         _ => (
             "404 Not Found",
             "application/json",
@@ -1012,11 +1041,27 @@ async fn serve_health_request(stream: tokio::net::TcpStream, live_stats: LiveSta
     let _ = writer.write_all(response.as_bytes()).await;
 }
 
+/// Always sent with status 200 while anything is running, so a container
+/// manager does not restart the inputs that work because of one that
+/// does not.
+fn health_body(routes: &[RouteView]) -> String {
+    let failed: Vec<&str> = routes
+        .iter()
+        .filter(|r| matches!(r.state(), RouteState::Failed(_)))
+        .map(|r| r.label.as_str())
+        .collect();
+    if failed.is_empty() {
+        r#"{"status":"ok"}"#.into()
+    } else {
+        serde_json::json!({ "status": "degraded", "failed": failed }).to_string()
+    }
+}
+
 /// Apply the fields that can be changed without restarting tasks.
 ///
-/// Live: rate_limit, general.log_level, general.stats_interval_secs, and
-/// the full destination set (add/remove/update via the supervisor).
-/// Source and a small set of process-global general fields still need a
+/// Live: rate limits, general.log_level, general.stats_interval_secs, and
+/// each input's destination set (add/remove/update via its supervisor).
+/// Sources and a small set of process-global general fields still need a
 /// restart; we log a single targeted warning naming the offending area
 /// instead of a blanket "something changed" message.
 async fn apply_hot_reload(old: &RelayConfig, new: &RelayConfig, ctx: &HotReloadCtx) {
@@ -1062,15 +1107,33 @@ async fn apply_hot_reload(old: &RelayConfig, new: &RelayConfig, ctx: &HotReloadC
         );
     }
 
-    // ── destinations: full add/remove/update via supervisor ───────
-    if old.destinations != new.destinations {
-        let mut sup = ctx.supervisor.lock().await;
-        sup.apply_config(&old.destinations, &new.destinations).await;
+    // ── each input's rate limit and destinations ──────────────────
+    let mut restart = old.routes.len() != new.routes.len();
+    for route in &new.routes {
+        let label = route.label();
+        let before = old.routes.iter().find(|r| r.label() == label);
+        let running = ctx.routes.iter().find(|r| r.label == label);
+        let Some(before) = before else {
+            restart = true;
+            continue;
+        };
+        restart |= before.source != route.source || before.enabled != route.enabled;
+        let Some(running) = running else { continue };
+        if before.rate_limit != route.rate_limit {
+            *running.limiter.write().unwrap_or_else(|p| p.into_inner()) =
+                build_limiter(route.rate_limit.as_ref());
+            info!(input = %label, rate_limit = ?route.rate_limit, "config reloaded: input rate limit updated");
+        }
+        if before.destinations != route.destinations {
+            let mut sup = running.supervisor.lock().await;
+            sup.apply_config(&before.destinations, &route.destinations)
+                .await;
+        }
     }
 
     // ── still-restart-required surfaces ───────────────────────────
-    if new.source != old.source {
-        warn!("config reloaded: source changes require a restart (would force-drop in-flight connections)");
+    if restart {
+        warn!("config reloaded: adding, removing or changing an input requires a restart");
     }
     let g_old = &old.general;
     let g_new = &new.general;
@@ -1596,11 +1659,12 @@ mod tests {
         toml::from_str(
             r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "127.0.0.1:0"
-[[destinations]]
+[[routes.destinations]]
 protocol = "tcp"
 mode     = "client"
 address  = "127.0.0.1:0"
@@ -1628,7 +1692,8 @@ address  = "127.0.0.1:0"
     #[test]
     fn relay_new_stats_count_matches_destinations() {
         let mut cfg = test_config();
-        cfg.destinations.push(cfg.destinations[0].clone());
+        let dest = cfg.routes[0].destinations[0].clone();
+        cfg.routes[0].destinations.push(dest);
         let relay = Relay::new(cfg, "/tmp/test.toml".to_string());
         assert_eq!(relay.dest_stats.len(), 2);
     }
@@ -1645,7 +1710,41 @@ address  = "127.0.0.1:0"
         Arc::new(ArcSwap::from_pointee(stats))
     }
 
-    /// Build a `HotReloadCtx` whose supervisor mirrors `cfg.destinations`.
+    fn wrap_routes(stats: Vec<Arc<Stats>>) -> LiveRoutes {
+        let view = RouteView::new("in".into(), RouteState::Running, stats);
+        Arc::new(ArcSwap::from_pointee(vec![view]))
+    }
+
+    #[test]
+    fn health_names_failed_inputs_only() {
+        let view = |label: &str, state| RouteView::new(label.into(), state, Vec::new());
+        let mut routes = vec![view("a", RouteState::Running), view("b", RouteState::Off)];
+        assert_eq!(health_body(&routes), r#"{"status":"ok"}"#);
+        routes.push(view("c \"x\"", RouteState::Failed("in use".into())));
+        let body: serde_json::Value = serde_json::from_str(&health_body(&routes)).unwrap();
+        assert_eq!(body["status"], "degraded");
+        assert_eq!(body["failed"], serde_json::json!(["c \"x\""]));
+    }
+
+    #[test]
+    fn effective_limiter_uses_the_inputs_before_the_global() {
+        let global: SharedLimiter = Arc::new(RwLock::new(build_limiter(Some(&rl_cfg(1, 1)))));
+        let route: SharedLimiter = Arc::new(RwLock::new(build_limiter(Some(&rl_cfg(2, 2)))));
+        let of = |slot: &SharedLimiter| slot.read().unwrap().clone().unwrap();
+        let runtime = DestRuntime::new(OverflowPolicy::DropNewest, 1, None)
+            .with_route_limiter(Arc::clone(&route));
+        let used = || runtime.effective_limiter(&global).unwrap();
+        assert!(Arc::ptr_eq(&used(), &of(&route)));
+
+        runtime.set_private_limiter(Some(&rl_cfg(3, 3)));
+        assert!(!Arc::ptr_eq(&used(), &of(&route)) && !Arc::ptr_eq(&used(), &of(&global)));
+
+        runtime.set_private_limiter(None);
+        *route.write().unwrap() = None;
+        assert!(Arc::ptr_eq(&used(), &of(&global)));
+    }
+
+    /// Build a `HotReloadCtx` whose supervisor mirrors `cfg.routes[0].destinations`.
     /// Spawns real destination tasks against the cfg endpoints — for unit
     /// tests this is fine because TCP-client tasks to `127.0.0.1:0` just
     /// fail to connect repeatedly; we never assert anything about their
@@ -1653,7 +1752,7 @@ address  = "127.0.0.1:0"
     async fn test_ctx_for(cfg: &RelayConfig) -> HotReloadCtx {
         let (_sd_tx, sd_rx) = watch::channel(false);
         let source_stats = Arc::new(Stats::new("source(test)", "", ""));
-        let dest_stats: Vec<Arc<Stats>> = cfg
+        let dest_stats: Vec<Arc<Stats>> = cfg.routes[0]
             .destinations
             .iter()
             .map(|d| Arc::new(build_dest_stats(d)))
@@ -1672,12 +1771,16 @@ address  = "127.0.0.1:0"
             Arc::clone(&global_limiter),
             sd_rx,
         );
-        supervisor.spawn_initial(&cfg.destinations, &dest_stats);
+        supervisor.spawn_initial(&cfg.routes[0].destinations, &dest_stats);
 
         HotReloadCtx {
             limiter: global_limiter,
             stats_interval_secs,
-            supervisor: Arc::new(tokio::sync::Mutex::new(supervisor)),
+            routes: vec![RunningRoute {
+                label: cfg.routes[0].label(),
+                limiter: SharedLimiter::default(),
+                supervisor: Arc::new(tokio::sync::Mutex::new(supervisor)),
+            }],
             log_setter: noop_log_setter(),
         }
     }
@@ -1840,13 +1943,13 @@ address  = "127.0.0.1:0"
     #[tokio::test]
     async fn apply_hot_reload_updates_overflow_policy_atomic() {
         let mut old = test_config();
-        old.destinations[0].overflow_policy = OverflowPolicy::DropNewest;
+        old.routes[0].destinations[0].overflow_policy = OverflowPolicy::DropNewest;
         let mut new = test_config();
-        new.destinations[0].overflow_policy = OverflowPolicy::Block;
+        new.routes[0].destinations[0].overflow_policy = OverflowPolicy::Block;
 
         let ctx = test_ctx_for(&old).await;
-        let key = DestKey::from_cfg(&old.destinations[0]);
-        let rt = ctx
+        let key = DestKey::from_cfg(&old.routes[0].destinations[0]);
+        let rt = ctx.routes[0]
             .supervisor
             .lock()
             .await
@@ -1861,13 +1964,13 @@ address  = "127.0.0.1:0"
     #[tokio::test]
     async fn apply_hot_reload_updates_reconnect_delay_atomic() {
         let mut old = test_config();
-        old.destinations[0].base.reconnect_delay_ms = Some(2000);
+        old.routes[0].destinations[0].base.reconnect_delay_ms = Some(2000);
         let mut new = test_config();
-        new.destinations[0].base.reconnect_delay_ms = Some(500);
+        new.routes[0].destinations[0].base.reconnect_delay_ms = Some(500);
 
         let ctx = test_ctx_for(&old).await;
-        let key = DestKey::from_cfg(&old.destinations[0]);
-        let rt = ctx
+        let key = DestKey::from_cfg(&old.routes[0].destinations[0]);
+        let rt = ctx.routes[0]
             .supervisor
             .lock()
             .await
@@ -1884,15 +1987,15 @@ address  = "127.0.0.1:0"
         let mut new = test_config();
         // Different address ⇒ different DestKey ⇒ old entry removed,
         // new entry spawned; the supervisor must NOT keep the old key.
-        new.destinations[0].base.address = "127.0.0.1:1".to_string();
-        new.destinations[0].overflow_policy = OverflowPolicy::Block;
+        new.routes[0].destinations[0].base.address = "127.0.0.1:1".to_string();
+        new.routes[0].destinations[0].overflow_policy = OverflowPolicy::Block;
 
         let ctx = test_ctx_for(&old).await;
-        let old_key = DestKey::from_cfg(&old.destinations[0]);
-        let new_key = DestKey::from_cfg(&new.destinations[0]);
+        let old_key = DestKey::from_cfg(&old.routes[0].destinations[0]);
+        let new_key = DestKey::from_cfg(&new.routes[0].destinations[0]);
 
         apply_hot_reload(&old, &new, &ctx).await;
-        let sup = ctx.supervisor.lock().await;
+        let sup = ctx.routes[0].supervisor.lock().await;
         assert!(
             sup.entry_runtime(&old_key).is_none(),
             "old key should be gone"
@@ -1908,7 +2011,7 @@ address  = "127.0.0.1:0"
     async fn apply_hot_reload_adds_new_destination() {
         let old = test_config();
         let mut new = test_config();
-        new.destinations.push(DestConfig {
+        new.routes[0].destinations.push(DestConfig {
             base: EndpointConfig {
                 name: None,
                 protocol: Protocol::Tcp,
@@ -1926,10 +2029,10 @@ address  = "127.0.0.1:0"
         });
 
         let ctx = test_ctx_for(&old).await;
-        let added_key = DestKey::from_cfg(&new.destinations[1]);
+        let added_key = DestKey::from_cfg(&new.routes[0].destinations[1]);
 
         apply_hot_reload(&old, &new, &ctx).await;
-        let sup = ctx.supervisor.lock().await;
+        let sup = ctx.routes[0].supervisor.lock().await;
         assert_eq!(sup.entry_count(), 2);
         assert!(sup.entry_runtime(&added_key).is_some());
     }
@@ -1991,11 +2094,11 @@ address  = "127.0.0.1:0"
     async fn apply_hot_reload_installs_per_dest_rate_limit() {
         let old = test_config();
         let mut new = test_config();
-        new.destinations[0].rate_limit = Some(rl_cfg(2_000, 8_000));
+        new.routes[0].destinations[0].rate_limit = Some(rl_cfg(2_000, 8_000));
 
         let ctx = test_ctx_for(&old).await;
-        let key = DestKey::from_cfg(&old.destinations[0]);
-        let rt = ctx
+        let key = DestKey::from_cfg(&old.routes[0].destinations[0]);
+        let rt = ctx.routes[0]
             .supervisor
             .lock()
             .await
@@ -2014,12 +2117,12 @@ address  = "127.0.0.1:0"
     #[tokio::test]
     async fn apply_hot_reload_removes_per_dest_rate_limit() {
         let mut old = test_config();
-        old.destinations[0].rate_limit = Some(rl_cfg(2_000, 8_000));
+        old.routes[0].destinations[0].rate_limit = Some(rl_cfg(2_000, 8_000));
         let new = test_config(); // per-dest cleared, falls back to global
 
         let ctx = test_ctx_for(&old).await;
-        let key = DestKey::from_cfg(&old.destinations[0]);
-        let rt = ctx
+        let key = DestKey::from_cfg(&old.routes[0].destinations[0]);
+        let rt = ctx.routes[0]
             .supervisor
             .lock()
             .await
@@ -2040,7 +2143,7 @@ address  = "127.0.0.1:0"
         let mut old = test_config();
         // Add a second dest so we can remove one without going empty
         // (validate() would reject an empty destinations list).
-        old.destinations.push(DestConfig {
+        old.routes[0].destinations.push(DestConfig {
             base: EndpointConfig {
                 name: None,
                 protocol: Protocol::Tcp,
@@ -2057,14 +2160,14 @@ address  = "127.0.0.1:0"
             transforms: Vec::new(),
         });
         let mut new = old.clone();
-        let removed_key = DestKey::from_cfg(&old.destinations[1]);
-        new.destinations.remove(1);
+        let removed_key = DestKey::from_cfg(&old.routes[0].destinations[1]);
+        new.routes[0].destinations.remove(1);
 
         let ctx = test_ctx_for(&old).await;
-        assert_eq!(ctx.supervisor.lock().await.entry_count(), 2);
+        assert_eq!(ctx.routes[0].supervisor.lock().await.entry_count(), 2);
 
         apply_hot_reload(&old, &new, &ctx).await;
-        let sup = ctx.supervisor.lock().await;
+        let sup = ctx.routes[0].supervisor.lock().await;
         assert_eq!(sup.entry_count(), 1);
         assert!(sup.entry_runtime(&removed_key).is_none());
     }
@@ -2188,7 +2291,7 @@ address  = "127.0.0.1:0"
             let stats = stats.clone();
             tokio::spawn(async move {
                 let (stream, _) = listener.accept().await.unwrap();
-                serve_health_request(stream, wrap_stats(stats)).await;
+                serve_health_request(stream, wrap_routes(stats)).await;
             })
         };
 
@@ -2217,7 +2320,7 @@ address  = "127.0.0.1:0"
             let stats = stats.clone();
             tokio::spawn(async move {
                 let (stream, _) = listener.accept().await.unwrap();
-                serve_health_request(stream, wrap_stats(stats)).await;
+                serve_health_request(stream, wrap_routes(stats)).await;
             })
         };
 
@@ -2249,7 +2352,7 @@ address  = "127.0.0.1:0"
             let stats = stats.clone();
             tokio::spawn(async move {
                 let (stream, _) = listener.accept().await.unwrap();
-                serve_health_request(stream, wrap_stats(stats)).await;
+                serve_health_request(stream, wrap_routes(stats)).await;
             })
         };
 
@@ -2277,7 +2380,8 @@ address  = "127.0.0.1:0"
             "got: {response}"
         );
         assert!(
-            response.contains("nexthop_rx_bytes_total{endpoint=\"source(ingest)\"} 4096"),
+            response
+                .contains("nexthop_rx_bytes_total{endpoint=\"source(ingest)\",route=\"\"} 4096"),
             "got: {response}"
         );
         // Gauges present.
@@ -2295,7 +2399,7 @@ address  = "127.0.0.1:0"
 
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            serve_health_request(stream, wrap_stats(stats)).await;
+            serve_health_request(stream, wrap_routes(stats)).await;
         });
 
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -2363,7 +2467,7 @@ address  = "127.0.0.1:0"
     #[tokio::test]
     async fn health_server_dual_stack_binds_both_v4_and_v6() {
         let port = ephemeral_port();
-        let stats = wrap_stats(vec![Arc::new(Stats::new("source(test)", "", ""))]);
+        let stats = wrap_routes(vec![Arc::new(Stats::new("source(test)", "", ""))]);
         let (sd_tx, sd_rx) = watch::channel(false);
 
         let handle = spawn_health_server(port, None, stats, sd_rx);
@@ -2387,7 +2491,7 @@ address  = "127.0.0.1:0"
     #[tokio::test]
     async fn health_server_ipv4_only_when_configured() {
         let port = ephemeral_port();
-        let stats = wrap_stats(vec![Arc::new(Stats::new("source(test)", "", ""))]);
+        let stats = wrap_routes(vec![Arc::new(Stats::new("source(test)", "", ""))]);
         let (sd_tx, sd_rx) = watch::channel(false);
 
         let handle = spawn_health_server(port, Some("127.0.0.1".to_string()), stats, sd_rx);
@@ -2415,7 +2519,7 @@ address  = "127.0.0.1:0"
     #[tokio::test]
     async fn health_server_ipv6_only_when_configured() {
         let port = ephemeral_port();
-        let stats = wrap_stats(vec![Arc::new(Stats::new("source(test)", "", ""))]);
+        let stats = wrap_routes(vec![Arc::new(Stats::new("source(test)", "", ""))]);
         let (sd_tx, sd_rx) = watch::channel(false);
 
         let handle = spawn_health_server(port, Some("::1".to_string()), stats, sd_rx);
@@ -2446,11 +2550,12 @@ address  = "127.0.0.1:0"
     fn relay_new_source_addr_fields_server_mode() {
         let cfg = toml::from_str::<RelayConfig>(
             r#"[general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "0.0.0.0:5000"
-[[destinations]]
+[[routes.destinations]]
 protocol = "tcp"
 mode     = "client"
 address  = "127.0.0.1:0"
@@ -2466,11 +2571,12 @@ address  = "127.0.0.1:0"
     fn relay_new_source_addr_fields_client_mode() {
         let cfg = toml::from_str::<RelayConfig>(
             r#"[general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "client"
 address  = "10.0.0.1:9000"
-[[destinations]]
+[[routes.destinations]]
 protocol = "tcp"
 mode     = "client"
 address  = "127.0.0.1:0"
@@ -2486,11 +2592,12 @@ address  = "127.0.0.1:0"
     fn relay_new_dest_addr_fields_client_mode() {
         let cfg = toml::from_str::<RelayConfig>(
             r#"[general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "0.0.0.0:5000"
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode     = "client"
 address  = "192.168.1.5:6000"
@@ -2506,11 +2613,12 @@ address  = "192.168.1.5:6000"
     fn relay_new_dest_addr_fields_server_mode() {
         let cfg = toml::from_str::<RelayConfig>(
             r#"[general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "0.0.0.0:5000"
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode     = "server"
 address  = "0.0.0.0:7000"
@@ -2574,7 +2682,7 @@ address  = "0.0.0.0:7000"
         let stats: Vec<Arc<Stats>> = vec![];
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            serve_health_request(stream, wrap_stats(stats)).await;
+            serve_health_request(stream, wrap_routes(stats)).await;
         });
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         client
@@ -2605,7 +2713,7 @@ address  = "0.0.0.0:7000"
         let stats = vec![Arc::clone(&s1), Arc::clone(&s2)];
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            serve_health_request(stream, wrap_stats(stats)).await;
+            serve_health_request(stream, wrap_routes(stats)).await;
         });
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         client
@@ -2626,7 +2734,7 @@ address  = "0.0.0.0:7000"
         let stats: Vec<Arc<Stats>> = vec![];
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            serve_health_request(stream, wrap_stats(stats)).await;
+            serve_health_request(stream, wrap_routes(stats)).await;
         });
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         client

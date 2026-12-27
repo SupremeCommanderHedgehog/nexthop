@@ -100,11 +100,12 @@ New-Item -ItemType Directory $dir | Out-Null
 $config = Join-Path $dir "nexthop.toml"
 @"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "udp"
 mode = "server"
 address = "127.0.0.1:0"
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode = "client"
 address = "127.0.0.1:9"

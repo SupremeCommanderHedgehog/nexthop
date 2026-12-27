@@ -6,7 +6,9 @@ max_payload_size = 1500
 health_port = 9090
 health_bind_addr = "127.0.0.1"
 
-[source]
+[[routes]]
+
+[routes.source]
 name = "ingest"
 protocol = "tcp"
 mode = "server"
@@ -17,7 +19,7 @@ reconnect_delay_ms = 1000
 bytes_per_second = 1048576
 burst_size = 16384
 
-[[destinations]]
+[[routes.destinations]]
 name = "primary"
 protocol = "tcp"
 mode = "client"
@@ -26,7 +28,7 @@ overflow_policy = "block"
 reconnect_delay_ms = 500
 rate_limit = { bytes_per_second = 524288, burst_size = 8192 }
 
-[[destinations]]
+[[routes.destinations]]
 name = "mirror"
 protocol = "udp"
 mode = "client"

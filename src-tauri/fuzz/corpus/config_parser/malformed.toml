@@ -1,5 +1,6 @@
 [general
-[source]
+[[routes]]
+[routes.source]
 protocol = invalid
 mode = "server
 address = ""

@@ -110,9 +110,13 @@ pub enum TransformConfig {
     DropLargerThan { n_bytes: usize },
     /// Reverse byte order within each 16-bit word. Payloads whose
     /// length is not a multiple of 2 are dropped.
+    // The derived name lacks the last underscore; earlier versions
+    // accepted only that spelling.
+    #[serde(rename = "byte_swap_16", alias = "byte_swap16")]
     ByteSwap16,
     /// Reverse byte order within each 32-bit word. Payloads whose
     /// length is not a multiple of 4 are dropped.
+    #[serde(rename = "byte_swap_32", alias = "byte_swap32")]
     ByteSwap32,
     /// Prepend an 8-byte big-endian u64 timestamp to the payload.
     /// `clock` selects which clock source the timestamp is read from.
@@ -317,12 +321,49 @@ impl RelayConfig {
 // [[array-of-tables]] during serialisation.
 
 fn toml_str(s: &str) -> String {
-    let escaped = s
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r");
-    format!("\"{escaped}\"")
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_ascii_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn write_transform(out: &mut String, t: &TransformConfig) {
+    out.push_str("\n[[destinations.transforms]]\n");
+    let fields = match t {
+        TransformConfig::DropSmallerThan { n_bytes } => {
+            format!("type = \"drop_smaller_than\"\nn_bytes = {n_bytes}\n")
+        }
+        TransformConfig::DropLargerThan { n_bytes } => {
+            format!("type = \"drop_larger_than\"\nn_bytes = {n_bytes}\n")
+        }
+        TransformConfig::ByteSwap16 => "type = \"byte_swap_16\"\n".into(),
+        TransformConfig::ByteSwap32 => "type = \"byte_swap_32\"\n".into(),
+        TransformConfig::PrependTimestamp { clock } => {
+            let clock = match clock {
+                TimestampClock::EpochNs => "epoch_ns",
+                TimestampClock::MonotonicNs => "monotonic_ns",
+            };
+            format!("type = \"prepend_timestamp\"\nclock = \"{clock}\"\n")
+        }
+        TransformConfig::RegexFilter { pattern, action } => {
+            let action = match action {
+                RegexAction::DropMatch => "drop_match",
+                RegexAction::DropNonMatch => "drop_non_match",
+            };
+            let pattern = toml_str(pattern);
+            format!("type = \"regex_filter\"\npattern = {pattern}\naction = \"{action}\"\n")
+        }
+    };
+    out.push_str(&fields);
 }
 
 fn write_endpoint_fields(out: &mut String, e: &EndpointConfig) {
@@ -418,6 +459,9 @@ pub fn to_toml_string(cfg: &RelayConfig) -> String {
                 "rate_limit = {{ bytes_per_second = {}, burst_size = {} }}\n",
                 rl.bytes_per_second, rl.burst_size
             ));
+        }
+        for transform in &dest.transforms {
+            write_transform(&mut out, transform);
         }
         out.push('\n');
     }
@@ -730,6 +774,19 @@ action = "drop_match"
             msg.contains("regex_filter") && msg.contains("[unclosed"),
             "error should name the offending pattern: {msg}"
         );
+    }
+
+    #[test]
+    fn byte_swap_names_match_the_manual_and_older_configs() {
+        for (name, expected) in [
+            ("byte_swap_16", TransformConfig::ByteSwap16),
+            ("byte_swap16", TransformConfig::ByteSwap16),
+            ("byte_swap_32", TransformConfig::ByteSwap32),
+            ("byte_swap32", TransformConfig::ByteSwap32),
+        ] {
+            let parsed: TransformConfig = toml::from_str(&format!("type = \"{name}\"")).unwrap();
+            assert_eq!(parsed, expected);
+        }
     }
 
     #[test]
@@ -1252,18 +1309,46 @@ address  = "127.0.0.1:20000"
             })
     }
 
+    fn transform_strategy() -> impl Strategy<Value = TransformConfig> {
+        prop_oneof![
+            (0usize..100_000).prop_map(|n_bytes| TransformConfig::DropSmallerThan { n_bytes }),
+            (0usize..100_000).prop_map(|n_bytes| TransformConfig::DropLargerThan { n_bytes }),
+            Just(TransformConfig::ByteSwap16),
+            Just(TransformConfig::ByteSwap32),
+            prop::sample::select(vec![TimestampClock::EpochNs, TimestampClock::MonotonicNs])
+                .prop_map(|clock| TransformConfig::PrependTimestamp { clock }),
+            (
+                // Escapes that matter to both the regex and the TOML string.
+                prop::sample::select(vec![
+                    r"^\x00\d+",
+                    "say \"hi\"",
+                    "tab\tnl\ncr\r",
+                    "\u{1}\u{7f}é"
+                ]),
+                prop::sample::select(vec![RegexAction::DropMatch, RegexAction::DropNonMatch]),
+            )
+                .prop_map(|(pattern, action)| TransformConfig::RegexFilter {
+                    pattern: pattern.to_string(),
+                    action,
+                }),
+        ]
+    }
+
     fn dest_strategy() -> impl Strategy<Value = DestConfig> {
         (
             unicast_endpoint_strategy(),
             prop::sample::select(vec![OverflowPolicy::DropNewest, OverflowPolicy::Block]),
             prop::option::of(rate_limit_strategy()),
+            prop::collection::vec(transform_strategy(), 0..4),
         )
-            .prop_map(|(base, overflow_policy, rate_limit)| DestConfig {
-                base,
-                overflow_policy,
-                rate_limit,
-                transforms: Vec::new(),
-            })
+            .prop_map(
+                |(base, overflow_policy, rate_limit, transforms)| DestConfig {
+                    base,
+                    overflow_policy,
+                    rate_limit,
+                    transforms,
+                },
+            )
     }
 
     fn relay_config_strategy() -> impl Strategy<Value = RelayConfig> {

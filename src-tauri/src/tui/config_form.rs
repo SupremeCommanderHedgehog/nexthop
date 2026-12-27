@@ -1238,7 +1238,10 @@ mod tests {
         let mut f = ConfigForm::new(config.clone());
         retype(&mut f, Field::Port(D0), "7");
         config.destinations[0].base.address = "127.0.0.1:7".into();
-        assert_eq!(f.finish().unwrap(), config);
+        let finished = f.finish().unwrap();
+        assert_eq!(finished, config);
+        let text = crate::config::to_toml_string(&finished);
+        assert_eq!(toml::from_str::<RelayConfig>(&text).unwrap(), config);
     }
 
     #[test]

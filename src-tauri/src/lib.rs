@@ -2,11 +2,16 @@
 // Copyright (C) 2026-present Patrick S Connallon
 
 #[cfg(feature = "gui")]
+mod addresses;
+#[cfg(feature = "gui")]
 mod app_state;
 #[cfg(feature = "gui")]
 mod commands;
 pub mod config;
+#[cfg(feature = "gui")]
+mod controller;
 pub mod error;
+pub mod form;
 #[cfg(feature = "gui")]
 mod prefs;
 mod rate_limiter;
@@ -111,8 +116,7 @@ fn run_headless(cli: Cli) {
 
 #[cfg(feature = "gui")]
 fn run_tauri(cli: Cli) {
-    use app_state::{AppState, RelayState};
-    use std::sync::Mutex;
+    use app_state::AppState;
     use tauri::Manager;
 
     let explicit_config = if cli.config == "nexthop.toml" {
@@ -148,8 +152,7 @@ fn run_tauri(cli: Cli) {
                 .unwrap_or_else(|| std::path::Path::new("."))
                 .join("preferences.toml");
             app.manage(AppState {
-                relay: Mutex::new(RelayState::Stopped),
-                config_path,
+                controller: controller::RelayController::new(config_path),
                 prefs_path,
             });
             #[cfg(debug_assertions)]

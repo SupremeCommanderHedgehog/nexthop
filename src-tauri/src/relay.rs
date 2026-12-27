@@ -746,16 +746,18 @@ impl Relay {
             self.shutdown_rx.clone(),
         );
 
-        tokio::select! {
+        let outcome = tokio::select! {
             res = source_fut => {
-                if let Err(e) = res {
+                if let Err(e) = &res {
                     error!(error = %e, "source stopped with error");
                 }
+                res
             }
             sig = wait_for_shutdown_signal() => {
                 info!(signal = sig, "received shutdown signal, shutting down");
+                Ok(())
             }
-        }
+        };
 
         // Signal all tasks to stop, then wait up to 5 s for them to drain cleanly.
         let _ = self.shutdown_tx.send(true);
@@ -766,7 +768,7 @@ impl Relay {
         })
         .await;
         info!("relay stopped");
-        Ok(())
+        outcome
     }
 }
 

@@ -77,6 +77,8 @@ enum Confirm {
     Quit,
     Save,
     Start,
+    /// Save the converted form of an old file.
+    Convert,
 }
 
 struct Status {
@@ -119,10 +121,16 @@ impl App {
             problems.push(e);
             Prefs::default()
         });
-        let config = controller.load_config().unwrap_or_else(|e| {
+        let old = controller.load_old_config();
+        let loaded = old.clone().unwrap_or_else(|| controller.load_config());
+        let config = loaded.unwrap_or_else(|e| {
             problems.push(e);
             form::default_config()
         });
+        let confirm = match old {
+            Some(Ok(_)) => controller.warning_on_save(),
+            _ => None,
+        };
         let status = (!problems.is_empty()).then(|| Status {
             text: problems.join("; "),
             is_error: true,
@@ -142,7 +150,7 @@ impl App {
             log: LogPanel::new(logs),
             log_view: LogView::Panel,
             status,
-            confirm: None,
+            confirm: confirm.map(|question| (Confirm::Convert, question)),
             quitting: false,
             quit_now: false,
             clickable: Vec::new(),
@@ -165,13 +173,17 @@ impl App {
 
     /// Start with what the form shows, saving it first if it was changed.
     fn start(&mut self, confirmed: bool) {
-        if !self.form.is_dirty() {
+        if self.controller.load_old_config().is_some() {
+            if !confirmed && self.needs_confirming(Confirm::Start) {
+                return;
+            }
+        } else if !self.form.is_dirty() {
             // Pick up edits made to the file in the meantime.
             match self.controller.load_config() {
                 Ok(config) => self.form.load(config),
                 Err(e) => return self.error(e),
             }
-        } else if !confirmed && self.loss_needs_confirming(Confirm::Start) {
+        } else if !confirmed && self.needs_confirming(Confirm::Start) {
             return;
         }
         let config = match self.form.finish() {
@@ -210,7 +222,7 @@ impl App {
             Ok(config) => config,
             Err(e) => return self.reject_form(e),
         };
-        if !confirmed && self.loss_needs_confirming(Confirm::Save) {
+        if !confirmed && self.needs_confirming(Confirm::Save) {
             return;
         }
         match self.controller.save_config(&config) {
@@ -227,13 +239,15 @@ impl App {
         self.error(problem);
     }
 
-    /// Ask first if saving would destroy something in the file.
-    fn loss_needs_confirming(&mut self, then: Confirm) -> bool {
-        let loss = self.controller.loss_on_save();
-        if let Some(loss) = loss {
-            self.confirm = Some((then, format!("{loss} Save anyway? y/n")));
+    /// Ask first if saving would convert or destroy something in the file.
+    fn needs_confirming(&mut self, then: Confirm) -> bool {
+        match self.controller.warning_on_save() {
+            Some(question) => {
+                self.confirm = Some((then, question));
+                true
+            }
+            None => false,
         }
-        loss.is_some()
     }
 
     fn save_prefs(&mut self) {
@@ -374,9 +388,11 @@ impl App {
             if matches!(key.code, KeyCode::Char('y' | 'Y')) {
                 match action {
                     Confirm::Quit => self.quit(),
-                    Confirm::Save => self.save(true),
+                    Confirm::Save | Confirm::Convert => self.save(true),
                     Confirm::Start => self.start(true),
                 }
+            } else if action == Confirm::Convert {
+                self.info("Not converted. The form shows its settings; saving will convert it.");
             }
             return;
         }
@@ -647,14 +663,20 @@ mod tests {
 
     impl Harness {
         fn new(label: &str) -> Self {
+            let mut config = form::default_config();
+            config.routes[0].source.address = "127.0.0.1:0".into();
+            let mut harness = Self::with_file(label, &crate::config::to_toml_string(&config));
+            harness.app.show(Tab::Monitoring);
+            harness
+        }
+
+        fn with_file(label: &str, text: &str) -> Self {
             let dir =
                 std::env::temp_dir().join(format!("nexthop-tui-{label}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("nexthop.toml"), text).unwrap();
             let controller = RelayController::new(dir.join("nexthop.toml"));
-            let mut config = form::default_config();
-            config.source.address = "127.0.0.1:0".into();
-            controller.save_config(&config).unwrap();
             let runtime = Runtime::new().unwrap();
             let (tx, events) = channel();
             let app = App::new(
@@ -663,8 +685,6 @@ mod tests {
                 tx,
                 LogBuffer::default(),
             );
-            let mut app = app;
-            app.show(Tab::Monitoring);
             Self {
                 app,
                 events,
@@ -719,6 +739,41 @@ mod tests {
         }
     }
 
+    const OLD_FILE: &str = "# mine\n[general]\n[source]\nname = \"old\"\n\
+        protocol = \"udp\"\nmode = \"server\"\naddress = \"127.0.0.1:0\"\n\
+        [[destinations]]\nprotocol = \"udp\"\nmode = \"client\"\n\
+        address = \"127.0.0.1:9\"\n";
+
+    #[test]
+    fn offers_to_convert_an_old_file() {
+        let mut h = Harness::with_file("convert", OLD_FILE);
+        let screen = h.screen(100, 40);
+        assert!(screen.contains("Convert this old file (y/n)?"), "{screen}");
+        assert!(screen.contains("nexthop.toml.bak"), "{screen}");
+        h.key(KeyCode::Char('y'));
+        assert!(h.screen(100, 40).contains("Configuration saved."));
+        assert!(h.saved_text().contains("[routes.source]\nname = \"old\""));
+        let backup = std::fs::read_to_string(h.dir.join("nexthop.toml.bak")).unwrap();
+        assert_eq!(backup, OLD_FILE);
+    }
+
+    #[test]
+    fn an_old_file_is_not_touched_without_a_yes() {
+        let mut h = Harness::with_file("keep-old", OLD_FILE);
+        h.key(KeyCode::Char('n'));
+        assert!(h.screen(100, 40).contains("Not converted."));
+        // Starting asks again, and starts once agreed.
+        h.key(KeyCode::F(5));
+        assert_eq!(h.app.phase, Phase::Stopped);
+        assert_eq!(h.saved_text(), OLD_FILE);
+        h.key(KeyCode::Char('y'));
+        assert_eq!(h.app.phase, Phase::Running);
+        assert!(h.saved_text().contains("[[routes]]"));
+        assert!(h.dir.join("nexthop.toml.bak").exists());
+        h.key(KeyCode::F(5));
+        h.wait_for_exit();
+    }
+
     #[test]
     fn start_shows_stats_and_stop_waits_for_the_relay() {
         let mut h = Harness::new("startstop");
@@ -748,8 +803,8 @@ mod tests {
         let mut h = Harness::new("failure");
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut config = form::default_config();
-        config.source.protocol = Protocol::Tcp;
-        config.source.address = taken.local_addr().unwrap().to_string();
+        config.routes[0].source.protocol = Protocol::Tcp;
+        config.routes[0].source.address = taken.local_addr().unwrap().to_string();
         h.app.controller.save_config(&config).unwrap();
         h.key(KeyCode::Char('s'));
         h.wait_for_exit();

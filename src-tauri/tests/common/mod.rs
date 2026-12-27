@@ -13,27 +13,52 @@
 #![allow(dead_code)]
 
 use std::io::Write;
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Pick an OS-assigned free port on `127.0.0.1` and immediately drop
-/// the binder so the relay can rebind. There is a small race window
-/// between drop and rebind, but for a single-test process on loopback
-/// it is rare enough in practice that we accept it instead of running
-/// a coordination dance.
+/// How many ports were tried so far. Also held while starting a relay: the
+/// new process inherits every open socket until it has loaded, and a
+/// listener kept alive that way would accept a connection meant for the
+/// relay.
+static PORTS_TRIED: Mutex<u16> = Mutex::new(0);
+
+/// The first of a block of 100 ports that belongs to this test process, so
+/// that tests running side by side do not get the same ones. Holding the
+/// first port open claims the block. The blocks lie below the ports that
+/// the system hands out by itself.
+fn port_block() -> u16 {
+    static CLAIM: OnceLock<(TcpListener, u16)> = OnceLock::new();
+    let (_, first) = CLAIM.get_or_init(|| {
+        (0..170)
+            .map(|i| 15_000 + ((std::process::id() + i) % 170) as u16 * 100)
+            .find_map(|port| Some((TcpListener::bind(("127.0.0.1", port)).ok()?, port)))
+            .expect("no block of ports is free")
+    });
+    *first
+}
+
+/// A port on `127.0.0.1` that `bind` can open, for the relay to use.
+fn unused_port(bind: impl Fn(SocketAddr) -> bool) -> u16 {
+    let mut tried = PORTS_TRIED.lock().unwrap_or_else(|p| p.into_inner());
+    let block = port_block();
+    loop {
+        *tried += 1;
+        assert!(*tried < 100, "no unused port from {block}");
+        let port = block + *tried;
+        if bind(([127, 0, 0, 1], port).into()) {
+            return port;
+        }
+    }
+}
+
 pub fn ephemeral_udp_port() -> u16 {
-    let s = UdpSocket::bind("127.0.0.1:0").expect("bind ephemeral UDP");
-    let p = s.local_addr().expect("local_addr").port();
-    drop(s);
-    p
+    unused_port(|addr| UdpSocket::bind(addr).is_ok())
 }
 
 pub fn ephemeral_tcp_port() -> u16 {
-    let s = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral TCP");
-    let p = s.local_addr().expect("local_addr").port();
-    drop(s);
-    p
+    unused_port(|addr| TcpListener::bind(addr).is_ok())
 }
 
 /// A description of one endpoint for [`write_config`]. Used for both
@@ -75,7 +100,7 @@ impl EndpointSpec {
     }
 }
 
-/// One `[[destinations]]` block for [`write_config`].
+/// One `[[routes.destinations]]` block for [`write_config`].
 pub struct DestSpec {
     pub endpoint: EndpointSpec,
     pub overflow_policy: Option<&'static str>, // None → drop_newest default
@@ -146,7 +171,9 @@ log_level = "{}"
 stats_interval_secs = {}
 channel_capacity = 64
 
-[source]
+[[routes]]
+
+[routes.source]
 protocol = "{}"
 mode = "{}"
 address = "{}"
@@ -166,7 +193,7 @@ address = "{}"
 
     for d in &cfg.destinations {
         out.push_str(&format!(
-            "\n[[destinations]]\nprotocol = \"{}\"\nmode = \"{}\"\naddress = \"{}\"\n",
+            "\n[[routes.destinations]]\nprotocol = \"{}\"\nmode = \"{}\"\naddress = \"{}\"\n",
             d.endpoint.protocol, d.endpoint.mode, d.endpoint.address,
         ));
         if let Some(p) = d.overflow_policy {
@@ -181,7 +208,7 @@ address = "{}"
             match t {
                 TransformSpec::DropSmallerThan { n_bytes } => {
                     out.push_str(&format!(
-                        "\n[[destinations.transforms]]\ntype = \"drop_smaller_than\"\nn_bytes = {n_bytes}\n"
+                        "\n[[routes.destinations.transforms]]\ntype = \"drop_smaller_than\"\nn_bytes = {n_bytes}\n"
                     ));
                 }
             }
@@ -197,6 +224,7 @@ address = "{}"
 /// pipes when the test ends.
 pub fn spawn_relay(config_path: &std::path::Path) -> Child {
     let bin = env!("CARGO_BIN_EXE_nexthop");
+    let _no_port_probes = PORTS_TRIED.lock().unwrap_or_else(|p| p.into_inner());
     Command::new(bin)
         .arg("--no-gui")
         .arg("--config")

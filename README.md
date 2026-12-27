@@ -66,10 +66,11 @@ decline.
 
 - **Cross-protocol forwarding** — receive on TCP and forward to UDP, or vice versa
 - **Unicast, broadcast, and multicast** — IPv4 and IPv6 multicast group membership
-- **Multiple destinations** — fan out one source to many endpoints simultaneously
+- **Several inputs** — each with its own destinations, in one process and one config
+- **Multiple destinations** — fan out each input to many endpoints simultaneously
 - **Per-destination overflow policy** — `drop_newest` (default) or `block` (back-pressure)
 - **Token-bucket rate limiting** — configurable bytes/sec cap with burst allowance
-- **Live config reload** — rate limiter updates take effect on the next packet without a restart
+- **Live config reload** — add, remove and change inputs, destinations and rate limits without a restart; whatever did not change keeps its connections
 - **Health endpoint** — optional HTTP `/health`, `/stats`, and Prometheus `/metrics` server for monitoring
 - **Terminal interface + headless** — a form for every setting, live statistics and logs; `--no-gui` for server deployments
 - **Dark / light theme**
@@ -133,12 +134,14 @@ stats_interval_secs = 30
 channel_capacity    = 1024
 max_payload_size    = 65535
 
-[source]
+[[routes]]
+
+[routes.source]
 protocol = "udp"
 mode     = "server"
 address  = "0.0.0.0:10000"
 
-[[destinations]]
+[[routes.destinations]]
 protocol        = "udp"
 mode            = "client"
 address         = "127.0.0.1:20000"

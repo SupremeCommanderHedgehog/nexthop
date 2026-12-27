@@ -8,15 +8,18 @@
 
 use crate::config::{self, RelayConfig};
 use crate::form;
-use crate::relay::{noop_log_setter, LiveStats, LogLevelSetter, Relay};
+use crate::relay::{noop_log_setter, LiveRoutes, LogLevelSetter, Relay, RouteState};
 use crate::stats::StatsSnapshot;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 
-/// One consistent reading of every endpoint's counters.
-pub struct StatsPayload {
-    pub source: StatsSnapshot,
+/// One consistent reading of an input and its outputs.
+pub struct RouteStats {
+    pub label: String,
+    pub state: RouteState,
+    /// `None` when the input is switched off.
+    pub source: Option<StatsSnapshot>,
     pub destinations: Vec<StatsSnapshot>,
 }
 
@@ -26,9 +29,7 @@ struct Run {
     /// without clobbering a newer one.
     id: String,
     shutdown_tx: Arc<watch::Sender<bool>>,
-    /// Source stats first, then each destination in current config
-    /// order. The supervisor swaps the inner Vec on every add/remove.
-    live_stats: LiveStats,
+    live_routes: LiveRoutes,
 }
 
 type RunSlot = Arc<Mutex<Option<Run>>>;
@@ -100,23 +101,77 @@ impl RelayController {
         RelayConfig::from_file(path).map_err(|e| e.to_string())
     }
 
-    /// What saving would destroy in the current file, if anything:
-    /// comments, or contents that could not be read as a config.
-    pub fn loss_on_save(&self) -> Option<&'static str> {
+    /// The settings of a config file for nexthop 0.8 or older, or `None` if
+    /// the file is not one. Saving converts it and keeps the original.
+    pub fn load_old_config(&self) -> Option<Result<RelayConfig, String>> {
+        let text = self.old_file()?;
+        Some(config::from_old_format(&text).map_err(|e| e.to_string()))
+    }
+
+    fn old_file(&self) -> Option<String> {
+        let text = std::fs::read_to_string(&self.config_path).ok()?;
+        config::is_old_format(&text).then_some(text)
+    }
+
+    /// What saving would do to the current file that the user should know:
+    /// convert it, or lose comments or contents that could not be read.
+    pub fn warning_on_save(&self) -> Option<String> {
         if !self.config_path.exists() {
             None
+        } else if self.old_file().is_some() {
+            let backup = self.free_backup_path();
+            let name = backup.file_name().unwrap_or_default().to_string_lossy();
+            Some(format!(
+                "Convert this old file (y/n)? The original and its comments are kept in {name}."
+            ))
         } else if self.load_config().is_err() {
-            Some("The current config file is not valid and will be replaced.")
+            Some(
+                "The current config file is not valid and will be replaced. Save anyway? y/n"
+                    .into(),
+            )
         } else {
             std::fs::read_to_string(&self.config_path)
                 .is_ok_and(|text| form::has_comments(&text))
-                .then_some("The comments in the config file will be lost.")
+                .then(|| "The comments in the config file will be lost. Save anyway? y/n".into())
         }
     }
 
-    /// Validate `config` and write it to the config file.
+    /// The first of `nexthop.toml.bak`, `.bak2`, `.bak3`... not in use.
+    fn free_backup_path(&self) -> PathBuf {
+        let name = |n: u32| {
+            let mut path = self.config_path.clone().into_os_string();
+            path.push(if n == 1 {
+                ".bak".into()
+            } else {
+                format!(".bak{n}")
+            });
+            PathBuf::from(path)
+        };
+        let mut n = 1;
+        while name(n).symlink_metadata().is_ok() {
+            n += 1;
+        }
+        name(n)
+    }
+
+    fn back_up(&self, text: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        let path = self.free_backup_path();
+        let mut file = std::fs::File::create_new(&path)?;
+        // The original may be readable by its owner only.
+        file.set_permissions(std::fs::metadata(&self.config_path)?.permissions())?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    }
+
+    /// Validate `config` and write it to the config file. A file for
+    /// nexthop 0.8 or older is copied to a backup first.
     pub fn save_config(&self, config: &RelayConfig) -> Result<(), String> {
         config.validate().map_err(|e| e.to_string())?;
+        if let Some(text) = self.old_file() {
+            self.back_up(&text)
+                .map_err(|e| format!("cannot keep a copy of the old file: {e}"))?;
+        }
         std::fs::write(&self.config_path, config::to_toml_string(config)).map_err(|e| e.to_string())
     }
 
@@ -153,7 +208,7 @@ impl RelayController {
         let new_run = Run {
             id: run_id.clone(),
             shutdown_tx: relay.shutdown_sender(),
-            live_stats: Arc::clone(&relay.live_stats),
+            live_routes: Arc::clone(&relay.live_routes),
         };
         let exit = ExitGuard {
             run: Arc::clone(&self.run),
@@ -187,15 +242,22 @@ impl RelayController {
         lock(&self.run).as_ref().map(|r| r.id.clone())
     }
 
-    pub fn stats(&self) -> Result<StatsPayload, String> {
+    /// Every input in config order.
+    pub fn stats(&self) -> Result<Vec<RouteStats>, String> {
         let run = lock(&self.run);
         let run = run.as_ref().ok_or("relay is not running")?;
-        let live = run.live_stats.load_full();
-        let (source, destinations) = live.split_first().ok_or("relay is starting up")?;
-        Ok(StatsPayload {
-            source: source.snapshot(),
-            destinations: destinations.iter().map(|s| s.snapshot()).collect(),
-        })
+        let routes = run.live_routes.load();
+        let read = routes.iter().map(|route| {
+            let stats = route.stats.load();
+            let mut snapshots = stats.iter().map(|s| s.snapshot());
+            RouteStats {
+                label: route.label.clone(),
+                state: route.state(),
+                source: snapshots.next(),
+                destinations: snapshots.collect(),
+            }
+        });
+        Ok(read.collect())
     }
 }
 
@@ -226,7 +288,7 @@ mod tests {
 
     fn loopback_config() -> RelayConfig {
         let mut cfg = form::default_config();
-        cfg.source.address = "127.0.0.1:0".into();
+        cfg.routes[0].source.address = "127.0.0.1:0".into();
         cfg
     }
 
@@ -253,7 +315,7 @@ mod tests {
         c.start(&Handle::current(), loopback_config(), "a".into(), on_exit)
             .unwrap();
         assert_eq!(c.run_id().as_deref(), Some("a"));
-        assert_eq!(c.stats().unwrap().destinations.len(), 1);
+        assert_eq!(c.stats().unwrap()[0].destinations.len(), 1);
 
         let second = c.start(&Handle::current(), loopback_config(), "b".into(), |_| {});
         assert_eq!(second.unwrap_err(), "relay is already running");
@@ -269,8 +331,8 @@ mod tests {
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let f = Fixture::new("bind");
         let mut cfg = loopback_config();
-        cfg.source.protocol = config::Protocol::Tcp;
-        cfg.source.address = taken.local_addr().unwrap().to_string();
+        cfg.routes[0].source.protocol = config::Protocol::Tcp;
+        cfg.routes[0].source.address = taken.local_addr().unwrap().to_string();
         let (on_exit, exited) = exit_channel();
         f.0.start(&Handle::current(), cfg, "a".into(), on_exit)
             .unwrap();
@@ -326,9 +388,38 @@ mod tests {
     fn invalid_config_is_neither_saved_nor_started() {
         let f = Fixture::new("invalid");
         let mut cfg = loopback_config();
-        cfg.destinations.clear();
+        cfg.routes[0].destinations.clear();
         assert!(f.0.save_config(&cfg).is_err());
         assert!(!f.0.config_path.exists());
+    }
+
+    #[test]
+    fn old_files_are_converted_and_kept_beside_the_new_one() {
+        const OLD: &str = "# mine\n[general]\n[source]\nprotocol = \"udp\"\n\
+            mode = \"server\"\naddress = \"127.0.0.1:0\"\n[[destinations]]\n\
+            protocol = \"udp\"\nmode = \"client\"\naddress = \"127.0.0.1:9\"\n";
+        let f = Fixture::new("convert");
+        let path = f.0.config_path.clone();
+        let backup = |suffix| PathBuf::from(format!("{}{suffix}", path.display()));
+        let (first, second) = (backup(".bak"), backup(".bak2"));
+        std::fs::write(&first, "an earlier backup").unwrap();
+        let _ = std::fs::remove_file(&second);
+        std::fs::write(&path, OLD).unwrap();
+
+        assert!(f.0.load_config().is_err());
+        assert!(f.0.warning_on_save().unwrap().contains(".bak2"));
+        let config = f.0.load_old_config().unwrap().unwrap();
+        f.0.save_config(&config).unwrap();
+        assert_eq!(f.0.load_config().unwrap(), config);
+        assert!(f.0.load_old_config().is_none());
+        // Saving again leaves the backups alone.
+        f.0.save_config(&config).unwrap();
+
+        let read = |p| std::fs::read_to_string(p).unwrap();
+        assert_eq!(read(&first), "an earlier backup");
+        assert_eq!(read(&second), OLD);
+        std::fs::remove_file(first).unwrap();
+        std::fs::remove_file(second).unwrap();
     }
 
     #[test]

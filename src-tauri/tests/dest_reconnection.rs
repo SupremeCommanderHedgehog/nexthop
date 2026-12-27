@@ -126,7 +126,7 @@ fn destination_tcp_client_reconnects_after_peer_closes() {
     let _ = listener_thread.join();
 }
 
-/// Append `reconnect_delay_ms = N` to every `[[destinations]]` block
+/// Append `reconnect_delay_ms = N` to every `[[routes.destinations]]` block
 /// in the file. Tiny TOML rewriter — good enough for tests, not for
 /// production.
 fn inject_reconnect_delay(path: &std::path::Path, ms: u64) {
@@ -135,7 +135,7 @@ fn inject_reconnect_delay(path: &std::path::Path, ms: u64) {
     for line in s.lines() {
         out.push_str(line);
         out.push('\n');
-        if line.trim_start().starts_with("[[destinations]]") {
+        if line.trim_start().starts_with("[[routes.destinations]]") {
             out.push_str(&format!("reconnect_delay_ms = {ms}\n"));
         }
     }

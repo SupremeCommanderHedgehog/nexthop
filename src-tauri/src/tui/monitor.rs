@@ -4,7 +4,8 @@
 //! The Monitoring tab: one card per endpoint.
 
 use super::theme::Theme;
-use crate::controller::StatsPayload;
+use crate::controller::RouteStats;
+use crate::relay::RouteState;
 use crate::stats::StatsSnapshot;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
@@ -16,11 +17,11 @@ use std::time::{Duration, Instant};
 const MIN_CARD_WIDTH: u16 = 38;
 
 pub struct Monitor {
-    pub stats: Option<StatsPayload>,
+    pub stats: Option<Vec<RouteStats>>,
     /// Seconds between refreshes, in tenths.
     interval_tenths: u32,
     refreshed: Option<Instant>,
-    /// First visible row of cards.
+    /// First visible row.
     top_row: usize,
 }
 
@@ -46,7 +47,7 @@ impl Monitor {
         }
     }
 
-    pub fn update(&mut self, stats: Option<StatsPayload>) {
+    pub fn update(&mut self, stats: Option<Vec<RouteStats>>) {
         self.stats = stats;
         self.refreshed = Some(Instant::now());
     }
@@ -85,31 +86,68 @@ impl Monitor {
             return;
         };
 
-        let cards: Vec<Card> = std::iter::once(Card::new(&stats.source, true, theme))
-            .chain(
-                stats
-                    .destinations
-                    .iter()
-                    .map(|d| Card::new(d, false, theme)),
-            )
-            .collect();
         let columns = usize::from((area.width / MIN_CARD_WIDTH).max(1));
-        let rows: Vec<&[Card]> = cards.chunks(columns).collect();
-        self.top_row = self.top_row.min(rows.len() - 1);
+        let rows: Vec<Row> = stats
+            .iter()
+            .flat_map(|route| Row::of_route(route, columns, theme))
+            .collect();
+        self.top_row = self.top_row.min(rows.len().saturating_sub(1));
 
         let mut rest = area;
         for row in &rows[self.top_row..] {
             if rest.height == 0 {
                 break;
             }
-            let height = row.iter().map(Card::height).max().unwrap_or(0);
             let [line, below] =
-                Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(rest);
-            let cells = Layout::horizontal(vec![Constraint::Fill(1); columns]).split(line);
-            for (card, cell) in row.iter().zip(cells.iter()) {
-                card.draw(frame, *cell, theme);
+                Layout::vertical([Constraint::Length(row.height()), Constraint::Min(0)])
+                    .areas(rest);
+            match row {
+                Row::Heading(text) => frame.render_widget(text, line),
+                Row::Cards(cards) => {
+                    let cells = Layout::horizontal(vec![Constraint::Fill(1); columns]).split(line);
+                    for (card, cell) in cards.iter().zip(cells.iter()) {
+                        card.draw(frame, *cell, theme);
+                    }
+                }
             }
             rest = below;
+        }
+    }
+}
+
+/// One line of the tab: the state of an input, or some of its cards.
+enum Row {
+    Heading(Line<'static>),
+    Cards(Vec<Card>),
+}
+
+impl Row {
+    fn of_route(route: &RouteStats, columns: usize, theme: &Theme) -> Vec<Self> {
+        let (state, style) = match &route.state {
+            RouteState::Running => ("running".to_string(), theme.good),
+            RouteState::Off => ("off".to_string(), theme.muted),
+            RouteState::Failed(why) => (format!("failed: {why}"), theme.bad),
+        };
+        let mut rows = vec![Self::Heading(Line::from(vec![
+            Span::styled(format!("{}  ", route.label), theme.accent),
+            Span::styled(state, style),
+        ]))];
+        let source = route.source.iter().map(|s| Card::new(s, true, theme));
+        let destinations = route.destinations.iter();
+        let mut cards = source.chain(destinations.map(|d| Card::new(d, false, theme)));
+        loop {
+            let row: Vec<Card> = cards.by_ref().take(columns).collect();
+            if row.is_empty() {
+                return rows;
+            }
+            rows.push(Self::Cards(row));
+        }
+    }
+
+    fn height(&self) -> u16 {
+        match self {
+            Self::Heading(_) => 1,
+            Self::Cards(cards) => cards.iter().map(Card::height).max().unwrap_or(0),
         }
     }
 }
@@ -219,6 +257,36 @@ mod tests {
         assert_eq!(fmt_bytes(2_000_000), "2.00 MB");
         assert_eq!(fmt_bytes(3_210_000_000), "3.21 GB");
         assert_eq!(fmt_uptime(3_725), "1h 02m 05s");
+    }
+
+    #[test]
+    fn groups_cards_under_the_state_of_their_input() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let route = |label: &str, state, on: bool| RouteStats {
+            label: label.into(),
+            state,
+            source: on.then(|| crate::stats::Stats::new("source(x)", "a", "b").snapshot()),
+            destinations: Vec::new(),
+        };
+        let mut m = Monitor::new();
+        m.update(Some(vec![
+            route("first", RouteState::Running, true),
+            route("second", RouteState::Failed("port in use".into()), true),
+            route("third", RouteState::Off, false),
+        ]));
+        let mut terminal = Terminal::new(TestBackend::new(60, 40)).unwrap();
+        terminal
+            .draw(|f| m.draw(f, f.area(), &Theme::new(true), true))
+            .unwrap();
+        let screen = terminal.backend().to_string();
+        let at = |text: &str| {
+            screen
+                .find(text)
+                .unwrap_or_else(|| panic!("{text}: {screen}"))
+        };
+        assert!(at("first  running") < at("source(x)"));
+        assert!(at("source(x)") < at("second  failed: port in use"));
+        assert!(at("second") < at("third  off"));
     }
 
     #[test]

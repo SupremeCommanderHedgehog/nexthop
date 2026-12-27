@@ -14,7 +14,20 @@ use std::net::SocketAddr;
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct RelayConfig {
     pub general: GeneralConfig,
+    /// Shared by every input that has no limit of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<RateLimitConfig>,
+    pub routes: Vec<RouteConfig>,
+}
+
+/// One input and the outputs it feeds.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct RouteConfig {
+    #[serde(default = "defaults::enabled")]
+    pub enabled: bool,
     pub source: EndpointConfig,
+    /// Replaces the global rate limit for this input's destinations.
+    /// Shared by those without a limit of their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<RateLimitConfig>,
     pub destinations: Vec<DestConfig>,
@@ -203,6 +216,21 @@ impl EndpointConfig {
         self.address.parse::<SocketAddr>().map_err(Into::into)
     }
 
+    /// Whether both would open the same socket or connection.
+    pub fn is_same_endpoint(&self, other: &Self) -> bool {
+        let key = |e: &Self| {
+            (
+                e.protocol,
+                e.mode,
+                e.address.clone(),
+                e.cast_mode,
+                e.multicast_interface.clone(),
+                e.multicast_interface_index,
+            )
+        };
+        key(self) == key(other)
+    }
+
     pub fn display_name(&self) -> String {
         self.name.clone().unwrap_or_else(|| self.address.clone())
     }
@@ -212,70 +240,178 @@ impl EndpointConfig {
     }
 }
 
+/// Shown for files written for nexthop 0.8 and older.
+const OLD_FORMAT: &str = "this file has a single [source], the format of nexthop 0.8 and \
+    older. Open it in the terminal interface (without --no-gui) to convert it, or see \
+    \"Files from version 0.8 and older\" in MANUAL.md";
+
 impl RelayConfig {
     /// Load and validate from a TOML file.
     pub fn from_file(path: &str) -> Result<Self> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| RelayError::Config(format!("cannot read '{path}': {e}")))?;
-        let cfg: Self = toml::from_str(&content)?;
+        let cfg = Self::parse(&content)?;
         cfg.validate()?;
         Ok(cfg)
     }
 
-    pub fn validate(&self) -> Result<()> {
-        self.source.socket_addr()?;
-
-        if self.source.protocol == Protocol::Tcp && self.source.cast_mode != CastMode::Unicast {
+    /// Parse without validating.
+    pub fn parse(content: &str) -> Result<Self> {
+        if is_old_format(content) {
+            return Err(RelayError::Config(OLD_FORMAT.into()));
+        }
+        if has_top_level(content, &["source", "destinations"]) {
             return Err(RelayError::Config(
-                "source: broadcast/multicast requires protocol = \"udp\"".into(),
+                "[source] and [[destinations]] have to be part of a [[routes]] entry".into(),
             ));
         }
+        Ok(toml::from_str(content)?)
+    }
 
-        if self.source.cast_mode == CastMode::Multicast {
-            if let Some(ref iface) = self.source.multicast_interface {
-                if !iface.is_empty() && iface.parse::<std::net::Ipv4Addr>().is_err() {
-                    return Err(RelayError::Config(format!(
-                        "source: multicast_interface '{iface}' is not a valid IPv4 address \
-                         (use an IP address, not an interface name)"
-                    )));
+    pub fn validate(&self) -> Result<()> {
+        let err = |msg: String| Err(RelayError::Config(msg));
+        if self.routes.is_empty() {
+            return err("at least one [[routes]] entry is required".into());
+        }
+        for (i, route) in self.routes.iter().enumerate() {
+            let label = route.label();
+            if let Err(e) = route.validate() {
+                let e = match e {
+                    RelayError::Config(msg) => msg,
+                    other => other.to_string(),
+                };
+                return err(format!("input '{label}': {e}"));
+            }
+            for earlier in &self.routes[..i] {
+                if earlier.source.is_same_endpoint(&route.source) {
+                    return err(format!(
+                        "inputs '{}' and '{label}' use the same address",
+                        earlier.label()
+                    ));
+                }
+                if earlier.label() == label {
+                    return err(format!("two inputs are named '{label}'"));
                 }
             }
         }
-
-        if self.destinations.is_empty() {
-            return Err(RelayError::Config(
-                "at least one [[destinations]] entry is required".into(),
-            ));
+        if !self.routes.iter().any(|route| route.enabled) {
+            return err("every input is switched off (enabled = false)".into());
         }
 
-        for (i, d) in self.destinations.iter().enumerate() {
-            d.socket_addr().map_err(|e| {
+        check_rate_limit(self.rate_limit.as_ref())?;
+
+        if self.general.max_payload_size == 0 {
+            return err("general.max_payload_size must be > 0".into());
+        }
+
+        if let Some(ref addr) = self.general.health_bind_addr {
+            addr.parse::<std::net::IpAddr>().map_err(|e| {
                 RelayError::Config(format!(
-                    "destination[{i}]: invalid address '{}': {e}",
-                    d.address
+                    "general.health_bind_addr '{addr}' is not a valid IP address: {e}"
                 ))
             })?;
-            if d.protocol == Protocol::Tcp && d.cast_mode != CastMode::Unicast {
+        }
+
+        Ok(())
+    }
+}
+
+/// Whether this is a config from before routes, with one top-level source.
+pub fn is_old_format(content: &str) -> bool {
+    has_top_level(content, &["source", "destinations"]) && !has_top_level(content, &["routes"])
+}
+
+fn has_top_level(content: &str, keys: &[&str]) -> bool {
+    toml::from_str::<toml::Table>(content).is_ok_and(|t| keys.iter().any(|k| t.contains_key(*k)))
+}
+
+/// Read a file for nexthop 0.8 or older as a config with a single input.
+#[cfg_attr(not(feature = "tui"), allow(dead_code))]
+pub fn from_old_format(content: &str) -> Result<RelayConfig> {
+    #[derive(Deserialize)]
+    struct OldConfig {
+        general: GeneralConfig,
+        source: EndpointConfig,
+        rate_limit: Option<RateLimitConfig>,
+        destinations: Vec<DestConfig>,
+    }
+    let old: OldConfig = toml::from_str(content)?;
+    let config = RelayConfig {
+        general: old.general,
+        rate_limit: old.rate_limit,
+        routes: vec![RouteConfig {
+            enabled: true,
+            source: old.source,
+            rate_limit: None,
+            destinations: old.destinations,
+        }],
+    };
+    config.validate()?;
+    Ok(config)
+}
+
+fn check_rate_limit(rate: Option<&RateLimitConfig>) -> Result<()> {
+    match rate {
+        Some(rl) if rl.bytes_per_second == 0 => Err(RelayError::Config(
+            "rate_limit.bytes_per_second must be > 0".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The rules shared by sources and destinations. `what` names the endpoint.
+fn check_endpoint(e: &EndpointConfig, what: &str) -> Result<()> {
+    e.socket_addr().map_err(|err| {
+        RelayError::Config(format!("{what}: invalid address '{}': {err}", e.address))
+    })?;
+    if e.protocol == Protocol::Tcp && e.cast_mode != CastMode::Unicast {
+        return Err(RelayError::Config(format!(
+            "{what}: broadcast/multicast requires protocol = \"udp\""
+        )));
+    }
+    if e.cast_mode == CastMode::Multicast {
+        if let Some(ref iface) = e.multicast_interface {
+            if !iface.is_empty() && iface.parse::<std::net::Ipv4Addr>().is_err() {
                 return Err(RelayError::Config(format!(
-                    "destination[{i}]: broadcast/multicast requires protocol = \"udp\""
+                    "{what}: multicast_interface '{iface}' is not a valid IPv4 address \
+                     (use an IP address, not an interface name)"
                 )));
             }
-            if d.cast_mode == CastMode::Multicast {
-                if let Some(ref iface) = d.multicast_interface {
-                    if !iface.is_empty() && iface.parse::<std::net::Ipv4Addr>().is_err() {
-                        return Err(RelayError::Config(format!(
-                            "destination[{i}]: multicast_interface '{iface}' is not a valid \
-                             IPv4 address (use an IP address, not an interface name)"
-                        )));
-                    }
-                }
-            }
-            if let Some(ref rl) = d.rate_limit {
-                if rl.bytes_per_second == 0 {
-                    return Err(RelayError::Config(format!(
-                        "destination[{i}]: rate_limit.bytes_per_second must be > 0"
-                    )));
-                }
+        }
+    }
+    Ok(())
+}
+
+impl RouteConfig {
+    /// What the input is called in logs, statistics and messages: its
+    /// name, or its protocol and address. Unique within a valid config.
+    pub fn label(&self) -> String {
+        self.source.name.clone().unwrap_or_else(|| {
+            let protocol = match self.source.protocol {
+                Protocol::Tcp => "tcp",
+                Protocol::Udp => "udp",
+            };
+            format!("{protocol} {}", self.source.address)
+        })
+    }
+
+    fn validate(&self) -> Result<()> {
+        check_endpoint(&self.source, "source")?;
+        check_rate_limit(self.rate_limit.as_ref())?;
+        if self.destinations.is_empty() {
+            return Err(RelayError::Config(
+                "at least one [[routes.destinations]] entry is required".into(),
+            ));
+        }
+        for (i, d) in self.destinations.iter().enumerate() {
+            check_endpoint(d, &format!("destination[{i}]"))?;
+            if d.rate_limit
+                .as_ref()
+                .is_some_and(|rl| rl.bytes_per_second == 0)
+            {
+                return Err(RelayError::Config(format!(
+                    "destination[{i}]: rate_limit.bytes_per_second must be > 0"
+                )));
             }
             for (j, t) in d.transforms.iter().enumerate() {
                 if let TransformConfig::RegexFilter { pattern, .. } = t {
@@ -287,29 +423,6 @@ impl RelayConfig {
                 }
             }
         }
-
-        if let Some(ref rl) = self.rate_limit {
-            if rl.bytes_per_second == 0 {
-                return Err(RelayError::Config(
-                    "rate_limit.bytes_per_second must be > 0".into(),
-                ));
-            }
-        }
-
-        if self.general.max_payload_size == 0 {
-            return Err(RelayError::Config(
-                "general.max_payload_size must be > 0".into(),
-            ));
-        }
-
-        if let Some(ref addr) = self.general.health_bind_addr {
-            addr.parse::<std::net::IpAddr>().map_err(|e| {
-                RelayError::Config(format!(
-                    "general.health_bind_addr '{addr}' is not a valid IP address: {e}"
-                ))
-            })?;
-        }
-
         Ok(())
     }
 }
@@ -337,7 +450,7 @@ fn toml_str(s: &str) -> String {
 }
 
 fn write_transform(out: &mut String, t: &TransformConfig) {
-    out.push_str("\n[[destinations.transforms]]\n");
+    out.push_str("\n[[routes.destinations.transforms]]\n");
     let fields = match t {
         TransformConfig::DropSmallerThan { n_bytes } => {
             format!("type = \"drop_smaller_than\"\nn_bytes = {n_bytes}\n")
@@ -433,23 +546,39 @@ pub fn to_toml_string(cfg: &RelayConfig) -> String {
     }
     out.push('\n');
 
-    // [source]
-    out.push_str("[source]\n");
-    write_endpoint_fields(&mut out, &cfg.source);
-    out.push('\n');
+    let rate_limit = |out: &mut String, header: &str, rl: &Option<RateLimitConfig>| {
+        if let Some(rl) = rl {
+            out.push_str(&format!(
+                "{header}\nbytes_per_second = {}\nburst_size = {}\n\n",
+                rl.bytes_per_second, rl.burst_size
+            ));
+        }
+    };
+    rate_limit(&mut out, "[rate_limit]", &cfg.rate_limit);
 
-    // [rate_limit] (optional)
-    if let Some(ref rl) = cfg.rate_limit {
-        out.push_str("[rate_limit]\n");
-        out.push_str(&format!("bytes_per_second = {}\n", rl.bytes_per_second));
-        out.push_str(&format!("burst_size = {}\n", rl.burst_size));
-        out.push('\n');
+    for route in &cfg.routes {
+        write_route(&mut out, route, rate_limit);
     }
+    out
+}
 
-    // [[destinations]]
-    for dest in &cfg.destinations {
-        out.push_str("[[destinations]]\n");
-        write_endpoint_fields(&mut out, &dest.base);
+fn write_route(
+    out: &mut String,
+    route: &RouteConfig,
+    rate_limit: impl Fn(&mut String, &str, &Option<RateLimitConfig>),
+) {
+    out.push_str("[[routes]]\n");
+    if !route.enabled {
+        out.push_str("enabled = false\n");
+    }
+    out.push_str("\n[routes.source]\n");
+    write_endpoint_fields(out, &route.source);
+    out.push('\n');
+    rate_limit(out, "[routes.rate_limit]", &route.rate_limit);
+
+    for dest in &route.destinations {
+        out.push_str("[[routes.destinations]]\n");
+        write_endpoint_fields(out, &dest.base);
         if dest.overflow_policy != OverflowPolicy::DropNewest {
             out.push_str("overflow_policy = \"block\"\n");
         }
@@ -461,15 +590,16 @@ pub fn to_toml_string(cfg: &RelayConfig) -> String {
             ));
         }
         for transform in &dest.transforms {
-            write_transform(&mut out, transform);
+            write_transform(out, transform);
         }
         out.push('\n');
     }
-
-    out
 }
 
 mod defaults {
+    pub fn enabled() -> bool {
+        true
+    }
     pub fn log_level() -> String {
         "info".into()
     }
@@ -500,11 +630,12 @@ mod tests {
         format!(
             r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "{src_proto}"
 mode     = "server"
 address  = "127.0.0.1:10000"
-[[destinations]]
+[[routes.destinations]]
 protocol = "{dst_proto}"
 mode     = "client"
 address  = "127.0.0.1:20000"
@@ -512,11 +643,123 @@ address  = "127.0.0.1:20000"
         )
     }
 
+    /// Two inputs, with `edit` applied to the second.
+    fn two_routes(edit: impl FnOnce(&mut RouteConfig)) -> RelayConfig {
+        let mut cfg: RelayConfig = toml::from_str(&minimal_cfg("tcp", "udp")).unwrap();
+        let mut second = cfg.routes[0].clone();
+        second.source.address = "127.0.0.1:10001".into();
+        edit(&mut second);
+        cfg.routes.push(second);
+        cfg
+    }
+
+    fn problem(cfg: &RelayConfig) -> String {
+        cfg.validate().unwrap_err().to_string()
+    }
+
+    #[test]
+    fn several_inputs_are_valid_and_survive_saving() {
+        let cfg = two_routes(|r| {
+            r.enabled = false;
+            r.source.name = Some("second".into());
+            r.rate_limit = Some(RateLimitConfig {
+                bytes_per_second: 5,
+                burst_size: 6,
+            });
+        });
+        cfg.validate().unwrap();
+        assert_eq!(cfg.routes[0].label(), "tcp 127.0.0.1:10000");
+        assert_eq!(cfg.routes[1].label(), "second");
+        assert_eq!(RelayConfig::parse(&to_toml_string(&cfg)).unwrap(), cfg);
+    }
+
+    #[test]
+    fn inputs_must_differ_in_address_and_name() {
+        let cfg = two_routes(|r| {
+            r.source.address = "127.0.0.1:10000".into();
+            r.source.name = Some("other".into());
+        });
+        assert!(problem(&cfg).contains("use the same address"));
+
+        let mut cfg = two_routes(|r| r.source.name = Some("x".into()));
+        cfg.routes[0].source.name = Some("x".into());
+        assert!(problem(&cfg).contains("two inputs are named 'x'"));
+
+        // The same port over TCP and UDP is fine.
+        let cfg = two_routes(|r| {
+            r.source.address = "127.0.0.1:10000".into();
+            r.source.protocol = Protocol::Udp;
+        });
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn problems_name_the_input() {
+        let cfg = two_routes(|r| r.destinations.clear());
+        let text = problem(&cfg);
+        assert!(text.contains("input 'tcp 127.0.0.1:10001'"), "{text}");
+        let cfg = two_routes(|r| {
+            r.rate_limit = Some(RateLimitConfig {
+                bytes_per_second: 0,
+                burst_size: 1,
+            })
+        });
+        assert!(problem(&cfg).contains("bytes_per_second must be > 0"));
+    }
+
+    #[test]
+    fn at_least_one_input_must_be_on() {
+        let mut cfg = two_routes(|r| r.enabled = false);
+        cfg.validate().unwrap();
+        cfg.routes[0].enabled = false;
+        assert!(problem(&cfg).contains("switched off"));
+        cfg.routes.clear();
+        assert!(problem(&cfg).contains("at least one [[routes]]"));
+    }
+
+    #[test]
+    fn old_files_convert_without_losing_a_setting() {
+        // The same settings in both forms, with every optional section.
+        let new = "[general]\nlog_level = \"warn\"\nhealth_port = 9000\n\
+                   [rate_limit]\nbytes_per_second = 7\n[[routes]]\n[routes.source]\n\
+                   name = \"in\"\nprotocol = \"udp\"\nmode = \"server\"\n\
+                   address = \"239.1.1.1:1\"\ncast_mode = \"multicast\"\n\
+                   [[routes.destinations]]\nprotocol = \"udp\"\nmode = \"client\"\n\
+                   address = \"127.0.0.1:2\"\noverflow_policy = \"block\"\n\
+                   rate_limit = { bytes_per_second = 9 }\n\
+                   [[routes.destinations.transforms]]\ntype = \"byte_swap_16\"\n\
+                   [[routes.destinations]]\nprotocol = \"tcp\"\nmode = \"server\"\n\
+                   address = \"127.0.0.1:3\"\n";
+        let old = new.replace("[[routes]]\n", "").replace("routes.", "");
+        assert!(is_old_format(&old));
+        let expected = RelayConfig::parse(new).unwrap();
+        assert_eq!(from_old_format(&old).unwrap(), expected);
+    }
+
+    #[test]
+    fn old_files_get_an_explanation() {
+        let old = "[general]\n[source]\nprotocol = \"udp\"\nmode = \"server\"\n\
+                   address = \"127.0.0.1:1\"\n[[destinations]]\nprotocol = \"udp\"\n\
+                   mode = \"client\"\naddress = \"127.0.0.1:2\"\n";
+        let text = RelayConfig::parse(old).unwrap_err().to_string();
+        assert!(text.contains("0.8 and older"), "{text}");
+        assert!(!is_old_format(&minimal_cfg("udp", "udp")));
+
+        // Converting a file with both would lose the routes.
+        let both = format!(
+            "{old}{}",
+            minimal_cfg("udp", "udp").replace("[general]", "")
+        );
+        assert!(!is_old_format(&both));
+        let text = RelayConfig::parse(&both).unwrap_err().to_string();
+        assert!(text.contains("part of a [[routes]]"), "{text}");
+    }
+
     #[test]
     fn parse_minimal_tcp_tcp() {
         let cfg: RelayConfig = toml::from_str(&minimal_cfg("tcp", "tcp")).unwrap();
         cfg.validate().unwrap();
-        assert_eq!(cfg.destinations.len(), 1);
+        assert_eq!(cfg.routes[0].destinations.len(), 1);
     }
 
     #[test]
@@ -529,7 +772,8 @@ address  = "127.0.0.1:20000"
     fn reject_empty_destinations() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "127.0.0.1:10000"
@@ -542,11 +786,12 @@ address  = "127.0.0.1:10000"
     fn reject_tcp_multicast_destination() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "127.0.0.1:10000"
-[[destinations]]
+[[routes.destinations]]
 protocol  = "tcp"
 mode      = "client"
 address   = "127.0.0.1:20000"
@@ -560,12 +805,13 @@ cast_mode = "multicast"
     fn reject_tcp_multicast_source() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol  = "tcp"
 mode      = "server"
 address   = "127.0.0.1:10000"
 cast_mode = "multicast"
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode     = "client"
 address  = "127.0.0.1:20000"
@@ -578,13 +824,14 @@ address  = "127.0.0.1:20000"
     fn reject_zero_rate() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "127.0.0.1:10000"
 [rate_limit]
 bytes_per_second = 0
-[[destinations]]
+[[routes.destinations]]
 protocol = "tcp"
 mode     = "client"
 address  = "127.0.0.1:20000"
@@ -691,11 +938,12 @@ address  = "127.0.0.1:20000"
         let raw = r#"
 [general]
 max_payload_size = 0
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "127.0.0.1:10000"
-[[destinations]]
+[[routes.destinations]]
 protocol = "tcp"
 mode     = "client"
 address  = "127.0.0.1:20000"
@@ -708,13 +956,14 @@ address  = "127.0.0.1:20000"
     fn reject_invalid_multicast_iface_source() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "udp"
 mode = "server"
 address = "224.0.0.1:9000"
 cast_mode = "multicast"
 multicast_interface = "eth0"
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode = "client"
 address = "127.0.0.1:20000"
@@ -727,11 +976,12 @@ address = "127.0.0.1:20000"
     fn reject_invalid_multicast_iface_dest() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode = "server"
 address = "127.0.0.1:10000"
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode = "client"
 address = "224.0.0.1:9000"
@@ -751,16 +1001,17 @@ multicast_interface = "eth0"
     fn reject_invalid_regex_filter_pattern() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "udp"
 mode = "server"
 address = "0.0.0.0:10000"
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode = "client"
 address = "127.0.0.1:20000"
 
-[[destinations.transforms]]
+[[routes.destinations.transforms]]
 type = "regex_filter"
 pattern = "[unclosed"
 action = "drop_match"
@@ -793,16 +1044,17 @@ action = "drop_match"
     fn accept_valid_regex_filter_pattern() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "udp"
 mode = "server"
 address = "0.0.0.0:10000"
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode = "client"
 address = "127.0.0.1:20000"
 
-[[destinations.transforms]]
+[[routes.destinations.transforms]]
 type = "regex_filter"
 pattern = "^heartbeat:"
 action = "drop_match"
@@ -814,16 +1066,19 @@ action = "drop_match"
     #[test]
     fn toml_string_escapes_quotes_in_name() {
         let mut cfg: RelayConfig = toml::from_str(&minimal_cfg("tcp", "tcp")).unwrap();
-        cfg.source.name = Some(r#"my "named" source"#.into());
+        cfg.routes[0].source.name = Some(r#"my "named" source"#.into());
         let s = to_toml_string(&cfg);
         let cfg2: RelayConfig = toml::from_str(&s).unwrap();
-        assert_eq!(cfg2.source.name.unwrap(), r#"my "named" source"#);
+        assert_eq!(
+            cfg2.routes[0].source.name.clone().unwrap(),
+            r#"my "named" source"#
+        );
     }
 
     #[test]
     fn dest_config_deref_reaches_base() {
         let cfg: RelayConfig = toml::from_str(&minimal_cfg("tcp", "tcp")).unwrap();
-        let dest = &cfg.destinations[0];
+        let dest = &cfg.routes[0].destinations[0];
         assert!(dest.socket_addr().is_ok());
     }
 
@@ -843,12 +1098,13 @@ action = "drop_match"
     fn reject_tcp_broadcast_source() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol  = "tcp"
 mode      = "server"
 address   = "0.0.0.0:10000"
 cast_mode = "broadcast"
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode     = "client"
 address  = "127.0.0.1:20000"
@@ -861,11 +1117,12 @@ address  = "127.0.0.1:20000"
     fn reject_tcp_broadcast_destination() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "127.0.0.1:10000"
-[[destinations]]
+[[routes.destinations]]
 protocol  = "tcp"
 mode      = "client"
 address   = "127.0.0.1:20000"
@@ -879,13 +1136,14 @@ cast_mode = "broadcast"
     fn valid_multicast_interface_ip_passes() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol             = "udp"
 mode                 = "server"
 address              = "224.0.0.1:9000"
 cast_mode            = "multicast"
 multicast_interface  = "192.168.1.1"
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode     = "client"
 address  = "127.0.0.1:20000"
@@ -898,11 +1156,12 @@ address  = "127.0.0.1:20000"
     fn valid_multicast_dest_interface_ip_passes() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "127.0.0.1:10000"
-[[destinations]]
+[[routes.destinations]]
 protocol             = "udp"
 mode                 = "client"
 address              = "224.0.0.1:9000"
@@ -917,14 +1176,15 @@ multicast_interface  = "10.0.0.1"
     fn toml_string_includes_rate_limit() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "127.0.0.1:10000"
 [rate_limit]
 bytes_per_second = 1000000
 burst_size       = 131072
-[[destinations]]
+[[routes.destinations]]
 protocol = "tcp"
 mode     = "client"
 address  = "127.0.0.1:20000"
@@ -945,11 +1205,12 @@ address  = "127.0.0.1:20000"
         let raw = r#"
 [general]
 health_port = 9090
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "127.0.0.1:10000"
-[[destinations]]
+[[routes.destinations]]
 protocol = "tcp"
 mode     = "client"
 address  = "127.0.0.1:20000"
@@ -965,14 +1226,15 @@ address  = "127.0.0.1:20000"
     fn toml_string_includes_multicast_fields() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol              = "udp"
 mode                  = "server"
 address               = "224.0.0.1:9000"
 cast_mode             = "multicast"
 multicast_interface   = "192.168.1.1"
 multicast_ttl         = 32
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode     = "client"
 address  = "127.0.0.1:20000"
@@ -980,24 +1242,31 @@ address  = "127.0.0.1:20000"
         let cfg: RelayConfig = toml::from_str(raw).unwrap();
         let out = to_toml_string(&cfg);
         let cfg2: RelayConfig = toml::from_str(&out).unwrap();
-        assert_eq!(cfg.source.cast_mode, cfg2.source.cast_mode);
         assert_eq!(
-            cfg.source.multicast_interface,
-            cfg2.source.multicast_interface
+            cfg.routes[0].source.cast_mode,
+            cfg2.routes[0].source.cast_mode
         );
-        assert_eq!(cfg.source.multicast_ttl, cfg2.source.multicast_ttl);
+        assert_eq!(
+            cfg.routes[0].source.multicast_interface,
+            cfg2.routes[0].source.multicast_interface
+        );
+        assert_eq!(
+            cfg.routes[0].source.multicast_ttl,
+            cfg2.routes[0].source.multicast_ttl
+        );
     }
 
     #[test]
     fn toml_string_includes_reconnect_delay() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol           = "tcp"
 mode               = "client"
 address            = "127.0.0.1:10000"
 reconnect_delay_ms = 500
-[[destinations]]
+[[routes.destinations]]
 protocol = "tcp"
 mode     = "client"
 address  = "127.0.0.1:20000"
@@ -1007,8 +1276,8 @@ address  = "127.0.0.1:20000"
         assert!(out.contains("reconnect_delay_ms"), "missing field:\n{out}");
         let cfg2: RelayConfig = toml::from_str(&out).unwrap();
         assert_eq!(
-            cfg.source.reconnect_delay_ms,
-            cfg2.source.reconnect_delay_ms
+            cfg.routes[0].source.reconnect_delay_ms,
+            cfg2.routes[0].source.reconnect_delay_ms
         );
     }
 
@@ -1016,11 +1285,12 @@ address  = "127.0.0.1:20000"
     fn toml_string_includes_overflow_block() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "127.0.0.1:10000"
-[[destinations]]
+[[routes.destinations]]
 protocol         = "tcp"
 mode             = "client"
 address          = "127.0.0.1:20000"
@@ -1034,8 +1304,8 @@ overflow_policy  = "block"
         );
         let cfg2: RelayConfig = toml::from_str(&out).unwrap();
         assert_eq!(
-            cfg.destinations[0].overflow_policy,
-            cfg2.destinations[0].overflow_policy
+            cfg.routes[0].destinations[0].overflow_policy,
+            cfg2.routes[0].destinations[0].overflow_policy
         );
     }
 
@@ -1054,25 +1324,26 @@ overflow_policy  = "block"
     fn multiple_destinations_roundtrip() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "udp"
 mode     = "server"
 address  = "0.0.0.0:5000"
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode     = "client"
 address  = "10.0.0.1:5001"
-[[destinations]]
+[[routes.destinations]]
 protocol = "tcp"
 mode     = "client"
 address  = "10.0.0.2:5002"
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode     = "client"
 address  = "10.0.0.3:5003"
 "#;
         let cfg: RelayConfig = toml::from_str(raw).unwrap();
-        assert_eq!(cfg.destinations.len(), 3);
+        assert_eq!(cfg.routes[0].destinations.len(), 3);
         let out = to_toml_string(&cfg);
         let cfg2: RelayConfig = toml::from_str(&out).unwrap();
         assert_eq!(cfg, cfg2);
@@ -1082,29 +1353,31 @@ address  = "10.0.0.3:5003"
     fn dest_config_display_name_via_deref() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "127.0.0.1:10000"
-[[destinations]]
+[[routes.destinations]]
 name     = "my-dest"
 protocol = "tcp"
 mode     = "client"
 address  = "127.0.0.1:20000"
 "#;
         let cfg: RelayConfig = toml::from_str(raw).unwrap();
-        assert_eq!(cfg.destinations[0].display_name(), "my-dest");
+        assert_eq!(cfg.routes[0].destinations[0].display_name(), "my-dest");
     }
 
     #[test]
     fn dest_config_reconnect_delay_via_deref() {
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol = "tcp"
 mode     = "server"
 address  = "127.0.0.1:10000"
-[[destinations]]
+[[routes.destinations]]
 protocol           = "tcp"
 mode               = "client"
 address            = "127.0.0.1:20000"
@@ -1112,7 +1385,7 @@ reconnect_delay_ms = 750
 "#;
         let cfg: RelayConfig = toml::from_str(raw).unwrap();
         assert_eq!(
-            cfg.destinations[0].reconnect_delay(),
+            cfg.routes[0].destinations[0].reconnect_delay(),
             std::time::Duration::from_millis(750)
         );
     }
@@ -1169,10 +1442,13 @@ reconnect_delay_ms = 750
     fn toml_str_helper_escapes_backslash_and_newline() {
         // Use to_toml_string to exercise escaping through a real round-trip.
         let mut cfg: RelayConfig = toml::from_str(&minimal_cfg("tcp", "tcp")).unwrap();
-        cfg.source.name = Some("path\\to\nsomething".into());
+        cfg.routes[0].source.name = Some("path\\to\nsomething".into());
         let s = to_toml_string(&cfg);
         let cfg2: RelayConfig = toml::from_str(&s).unwrap();
-        assert_eq!(cfg2.source.name.unwrap(), "path\\to\nsomething");
+        assert_eq!(
+            cfg2.routes[0].source.name.clone().unwrap(),
+            "path\\to\nsomething"
+        );
     }
 
     #[test]
@@ -1195,18 +1471,19 @@ reconnect_delay_ms = 750
         // default TTL (16) should be omitted (equality check in write_endpoint_fields)
         let raw = r#"
 [general]
-[source]
+[[routes]]
+[routes.source]
 protocol   = "udp"
 mode       = "server"
 address    = "224.0.0.1:9000"
 cast_mode  = "multicast"
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode     = "client"
 address  = "127.0.0.1:20000"
 "#;
         let cfg: RelayConfig = toml::from_str(raw).unwrap();
-        assert_eq!(cfg.source.multicast_ttl, 16);
+        assert_eq!(cfg.routes[0].source.multicast_ttl, 16);
         let out = to_toml_string(&cfg);
         assert!(
             !out.contains("multicast_ttl"),
@@ -1351,18 +1628,35 @@ address  = "127.0.0.1:20000"
             )
     }
 
-    fn relay_config_strategy() -> impl Strategy<Value = RelayConfig> {
+    fn route_strategy() -> impl Strategy<Value = RouteConfig> {
         (
-            general_strategy(),
+            any::<bool>(),
             unicast_endpoint_strategy(),
             prop::option::of(rate_limit_strategy()),
             prop::collection::vec(dest_strategy(), 1..4),
         )
-            .prop_map(|(general, source, rate_limit, destinations)| RelayConfig {
-                general,
+            .prop_map(|(enabled, source, rate_limit, destinations)| RouteConfig {
+                enabled,
                 source,
                 rate_limit,
                 destinations,
+            })
+    }
+
+    fn relay_config_strategy() -> impl Strategy<Value = RelayConfig> {
+        (
+            general_strategy(),
+            prop::option::of(rate_limit_strategy()),
+            prop::collection::vec(route_strategy(), 1..4),
+        )
+            .prop_map(|(general, rate_limit, mut routes)| {
+                // At least one input has to be on.
+                routes[0].enabled = true;
+                RelayConfig {
+                    general,
+                    rate_limit,
+                    routes,
+                }
             })
     }
 
@@ -1417,8 +1711,8 @@ address  = "127.0.0.1:20000"
             mut cfg in relay_config_strategy(),
             idx in 0usize..16,
         ) {
-            let i = idx % cfg.destinations.len();
-            cfg.destinations[i].rate_limit = Some(RateLimitConfig {
+            let i = idx % cfg.routes[0].destinations.len();
+            cfg.routes[0].destinations[i].rate_limit = Some(RateLimitConfig {
                 bytes_per_second: 0,
                 burst_size: 1,
             });

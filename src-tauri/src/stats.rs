@@ -21,6 +21,8 @@ use tracing::info;
 #[derive(Serialize, Deserialize)]
 pub struct StatsSnapshot {
     pub label: String,
+    /// The input this endpoint belongs to.
+    pub route: String,
     pub local_addr: String,
     pub peer_addr: String,
     pub snapshot_at: u64,
@@ -41,6 +43,7 @@ pub struct StatsSnapshot {
 /// Shared, lock-free statistics counters for one named endpoint.
 pub struct Stats {
     pub label: String,
+    pub route: String,
     pub local_addr: String,
     pub peer_addr: String,
     pub bytes_received: AtomicU64,
@@ -67,6 +70,7 @@ impl Stats {
     ) -> Self {
         Self {
             label: label.into(),
+            route: String::new(),
             local_addr: local_addr.into(),
             peer_addr: peer_addr.into(),
             bytes_received: AtomicU64::new(0),
@@ -82,6 +86,12 @@ impl Stats {
             dropped_write_error: AtomicU64::new(0),
             start_time: Instant::now(),
         }
+    }
+
+    /// Name the input this endpoint belongs to.
+    pub fn with_route(mut self, route: &str) -> Self {
+        self.route = route.into();
+        self
     }
 
     pub fn add_received(&self, n: u64) {
@@ -147,6 +157,7 @@ impl Stats {
             .as_secs();
         StatsSnapshot {
             label: self.label.clone(),
+            route: self.route.clone(),
             local_addr: self.local_addr.clone(),
             peer_addr: self.peer_addr.clone(),
             snapshot_at,
@@ -169,6 +180,7 @@ impl Stats {
         let secs = self.start_time.elapsed().as_secs();
         info!(
             endpoint      = %self.label,
+            input         = %self.route,
             uptime_s      = secs,
             rx_bytes      = self.bytes_received.load(Ordering::Relaxed),
             tx_bytes      = self.bytes_sent.load(Ordering::Relaxed),
@@ -198,8 +210,11 @@ pub fn render_prometheus(snapshots: &[StatsSnapshot]) -> String {
         out.push_str(&format!("# HELP {name} {help}\n"));
         out.push_str(&format!("# TYPE {name} gauge\n"));
     }
-    fn row(out: &mut String, name: &str, label: &str, value: u64) {
-        out.push_str(&format!("{name}{{endpoint={label}}} {value}\n"));
+    fn row(out: &mut String, name: &str, s: &StatsSnapshot, value: u64) {
+        let (label, route) = (escape_label(&s.label), escape_label(&s.route));
+        out.push_str(&format!(
+            "{name}{{endpoint={label},route={route}}} {value}\n"
+        ));
     }
 
     let mut out = String::with_capacity(snapshots.len() * 512);
@@ -211,12 +226,7 @@ pub fn render_prometheus(snapshots: &[StatsSnapshot]) -> String {
         "Total bytes received per endpoint since process start.",
     );
     for s in snapshots {
-        row(
-            &mut out,
-            "nexthop_rx_bytes_total",
-            &escape_label(&s.label),
-            s.rx_bytes,
-        );
+        row(&mut out, "nexthop_rx_bytes_total", s, s.rx_bytes);
     }
 
     block_counter(
@@ -225,12 +235,7 @@ pub fn render_prometheus(snapshots: &[StatsSnapshot]) -> String {
         "Total bytes transmitted per endpoint since process start.",
     );
     for s in snapshots {
-        row(
-            &mut out,
-            "nexthop_tx_bytes_total",
-            &escape_label(&s.label),
-            s.tx_bytes,
-        );
+        row(&mut out, "nexthop_tx_bytes_total", s, s.tx_bytes);
     }
 
     block_counter(
@@ -239,12 +244,7 @@ pub fn render_prometheus(snapshots: &[StatsSnapshot]) -> String {
         "Total messages relayed per endpoint since process start.",
     );
     for s in snapshots {
-        row(
-            &mut out,
-            "nexthop_messages_total",
-            &escape_label(&s.label),
-            s.messages,
-        );
+        row(&mut out, "nexthop_messages_total", s, s.messages);
     }
 
     block_counter(
@@ -253,12 +253,7 @@ pub fn render_prometheus(snapshots: &[StatsSnapshot]) -> String {
         "Total endpoint errors since process start.",
     );
     for s in snapshots {
-        row(
-            &mut out,
-            "nexthop_errors_total",
-            &escape_label(&s.label),
-            s.errors,
-        );
+        row(&mut out, "nexthop_errors_total", s, s.errors);
     }
 
     block_counter(
@@ -267,12 +262,7 @@ pub fn render_prometheus(snapshots: &[StatsSnapshot]) -> String {
         "Total packets dropped per endpoint since process start (sum of dropped_* by reason).",
     );
     for s in snapshots {
-        row(
-            &mut out,
-            "nexthop_dropped_total",
-            &escape_label(&s.label),
-            s.dropped,
-        );
+        row(&mut out, "nexthop_dropped_total", s, s.dropped);
     }
 
     // Per-reason breakdown of dropped packets. Sums to nexthop_dropped_total.
@@ -285,7 +275,7 @@ pub fn render_prometheus(snapshots: &[StatsSnapshot]) -> String {
         row(
             &mut out,
             "nexthop_dropped_overflow_total",
-            &escape_label(&s.label),
+            s,
             s.dropped_overflow,
         );
     }
@@ -299,7 +289,7 @@ pub fn render_prometheus(snapshots: &[StatsSnapshot]) -> String {
         row(
             &mut out,
             "nexthop_dropped_oversize_total",
-            &escape_label(&s.label),
+            s,
             s.dropped_oversize,
         );
     }
@@ -313,7 +303,7 @@ pub fn render_prometheus(snapshots: &[StatsSnapshot]) -> String {
         row(
             &mut out,
             "nexthop_dropped_validation_total",
-            &escape_label(&s.label),
+            s,
             s.dropped_validation,
         );
     }
@@ -327,7 +317,7 @@ pub fn render_prometheus(snapshots: &[StatsSnapshot]) -> String {
         row(
             &mut out,
             "nexthop_dropped_write_error_total",
-            &escape_label(&s.label),
+            s,
             s.dropped_write_error,
         );
     }
@@ -341,7 +331,7 @@ pub fn render_prometheus(snapshots: &[StatsSnapshot]) -> String {
         row(
             &mut out,
             "nexthop_connections_opened_total",
-            &escape_label(&s.label),
+            s,
             s.total_connections,
         );
     }
@@ -356,7 +346,7 @@ pub fn render_prometheus(snapshots: &[StatsSnapshot]) -> String {
         row(
             &mut out,
             "nexthop_active_connections",
-            &escape_label(&s.label),
+            s,
             s.active_connections,
         );
     }
@@ -367,12 +357,7 @@ pub fn render_prometheus(snapshots: &[StatsSnapshot]) -> String {
         "Seconds since the endpoint's task started.",
     );
     for s in snapshots {
-        row(
-            &mut out,
-            "nexthop_uptime_seconds",
-            &escape_label(&s.label),
-            s.uptime_s,
-        );
+        row(&mut out, "nexthop_uptime_seconds", s, s.uptime_s);
     }
 
     out
@@ -644,7 +629,7 @@ mod tests {
 
     #[test]
     fn prometheus_includes_per_reason_dropped_metrics() {
-        let s = Stats::new("dest(b)", "", "");
+        let s = Stats::new("dest(b)", "", "").with_route("in");
         s.add_dropped_overflow(5);
         s.add_dropped_oversize(1);
         s.add_dropped_write_error(2);
@@ -656,7 +641,7 @@ mod tests {
             ("nexthop_dropped_validation_total", 0),
             ("nexthop_dropped_write_error_total", 2),
         ] {
-            let expected = format!("{name}{{endpoint=\"dest(b)\"}} {val}");
+            let expected = format!("{name}{{endpoint=\"dest(b)\",route=\"in\"}} {val}");
             assert!(
                 body.contains(&expected),
                 "missing {expected}; body=\n{body}"
@@ -664,7 +649,7 @@ mod tests {
         }
         // Sum metric still present.
         assert!(
-            body.contains("nexthop_dropped_total{endpoint=\"dest(b)\"} 8"),
+            body.contains("nexthop_dropped_total{endpoint=\"dest(b)\",route=\"in\"} 8"),
             "body=\n{body}"
         );
     }
@@ -672,7 +657,7 @@ mod tests {
     // ── render_prometheus / escape_label ───────────────────────────────
 
     fn snap_with(label: &str, rx: u64, tx: u64, dropped: u64, active: u64) -> StatsSnapshot {
-        let s = Stats::new(label, "", "");
+        let s = Stats::new(label, "", "").with_route("in");
         s.add_received(rx);
         s.add_sent(tx);
         s.add_dropped_overflow(dropped);
@@ -710,15 +695,19 @@ mod tests {
     fn prometheus_counter_values_match_snapshot() {
         let body = render_prometheus(&[snap_with("dest(tcp-backend)", 0, 4096000, 3, 1)]);
         assert!(
-            body.contains("nexthop_tx_bytes_total{endpoint=\"dest(tcp-backend)\"} 4096000"),
+            body.contains(
+                "nexthop_tx_bytes_total{endpoint=\"dest(tcp-backend)\",route=\"in\"} 4096000"
+            ),
             "body=\n{body}"
         );
         assert!(
-            body.contains("nexthop_dropped_total{endpoint=\"dest(tcp-backend)\"} 3"),
+            body.contains("nexthop_dropped_total{endpoint=\"dest(tcp-backend)\",route=\"in\"} 3"),
             "body=\n{body}"
         );
         assert!(
-            body.contains("nexthop_active_connections{endpoint=\"dest(tcp-backend)\"} 1"),
+            body.contains(
+                "nexthop_active_connections{endpoint=\"dest(tcp-backend)\",route=\"in\"} 1"
+            ),
             "body=\n{body}"
         );
     }

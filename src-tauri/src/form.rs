@@ -6,7 +6,7 @@
 
 use crate::config::{
     CastMode, DestConfig, EndpointConfig, EndpointMode, GeneralConfig, OverflowPolicy, Protocol,
-    RateLimitConfig, RelayConfig,
+    RateLimitConfig, RelayConfig, RouteConfig,
 };
 use std::net::{IpAddr, SocketAddr};
 
@@ -41,10 +41,42 @@ pub fn default_config() -> RelayConfig {
             health_port: None,
             health_bind_addr: None,
         },
+        rate_limit: None,
+        routes: vec![default_route()],
+    }
+}
+
+pub fn default_route() -> RouteConfig {
+    RouteConfig {
+        enabled: true,
         source: default_endpoint(EndpointMode::Server, "0.0.0.0:5000"),
         rate_limit: None,
         destinations: vec![default_destination()],
     }
+}
+
+/// Another input for `config`. Its ports are ones no address in the config
+/// uses, so that it does not pick up what another input sends.
+pub fn new_route(config: &RelayConfig) -> RouteConfig {
+    let taken: Vec<String> = config
+        .routes
+        .iter()
+        .flat_map(|r| {
+            let destinations = r.destinations.iter().map(|d| &d.base);
+            std::iter::once(&r.source).chain(destinations)
+        })
+        .map(|e| split_address(&e.address).1)
+        .collect();
+    let mut free = (5000..=u16::MAX)
+        .map(|port| port.to_string())
+        .filter(|port| !taken.contains(port));
+    let mut route = default_route();
+    let endpoints = [&mut route.source, &mut route.destinations[0].base];
+    for (endpoint, port) in endpoints.into_iter().zip(&mut free) {
+        let (host, _) = split_address(&endpoint.address);
+        endpoint.address = join_address(&host, &port);
+    }
+    route
 }
 
 pub fn default_destination() -> DestConfig {

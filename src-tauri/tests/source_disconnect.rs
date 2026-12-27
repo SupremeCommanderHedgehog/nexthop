@@ -93,14 +93,14 @@ fn tcp_source_client_reconnects_after_upstream_disconnects() {
     let _ = upstream_thread.join();
 }
 
-/// Append `reconnect_delay_ms = N` to the `[source]` table.
+/// Append `reconnect_delay_ms = N` to the `[routes.source]` table.
 fn inject_source_reconnect_delay(path: &std::path::Path, ms: u64) {
     let s = std::fs::read_to_string(path).expect("read config");
     let mut out = String::with_capacity(s.len() + 64);
     for line in s.lines() {
         out.push_str(line);
         out.push('\n');
-        if line.trim_start().starts_with("[source]") {
+        if line.trim_start().starts_with("[routes.source]") {
             out.push_str(&format!("reconnect_delay_ms = {ms}\n"));
         }
     }

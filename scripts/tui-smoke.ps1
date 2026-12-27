@@ -2,8 +2,14 @@
 # screen, starts the relay, and quits. Used by CI, because release builds
 # with the GUI have no console and must open one themselves.
 #
-#   pwsh scripts/tui-smoke.ps1 -Exe target\release\nexthop.exe
-param([Parameter(Mandatory)][string]$Exe)
+#   pwsh scripts/tui-smoke.ps1 -Exe target\release\nexthop.exe -Log smoke.log
+#
+# The result goes to the log file: reading another program's console means
+# leaving our own, and anything printed after that is lost.
+param(
+    [Parameter(Mandatory)][string]$Exe,
+    [Parameter(Mandatory)][string]$Log
+)
 $ErrorActionPreference = "Stop"
 
 Add-Type -TypeDefinition @"
@@ -132,8 +138,10 @@ try {
     [TestConsole]::Press(0x59, 'y')
     if (-not $process.WaitForExit(15000)) { throw "did not quit" }
     if ($process.ExitCode -ne 0) { throw "exit code $($process.ExitCode)" }
-    Write-Output $screen
-    Write-Output "TUI smoke test passed."
+    Set-Content $Log $screen, "TUI smoke test passed."
+} catch {
+    Set-Content $Log "TUI smoke test FAILED: $_"
+    exit 1
 } finally {
     if (-not $process.HasExited) { $process.Kill() }
     Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue

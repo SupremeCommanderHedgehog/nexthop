@@ -132,8 +132,13 @@ jobs:
           npm ci
           npm run build
       - run: cargo build --locked --release
-      - run: pwsh scripts/tui-smoke.ps1 -Exe target/release/nexthop.exe
+      - name: Drive the TUI
         timeout-minutes: 3
+        run: |
+          pwsh scripts/tui-smoke.ps1 -Exe target/release/nexthop.exe -Log smoke.log
+          $code = $LASTEXITCODE
+          Get-Content smoke.log
+          if ($code -ne 0 -or -not (Select-String -Quiet "smoke test passed" smoke.log)) { exit 1 }
 
   cargo-audit:
     name: cargo audit

@@ -66,8 +66,14 @@ impl Tui {
         let (keyboard, terminal) =
             unsafe { (File::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
 
-        let mut command = Command::new(env!("CARGO_BIN_EXE_nexthop"));
+        // A shell owns the terminal and outlives the program, as in real
+        // use. Without it, macOS revokes the terminal when the program
+        // exits, and its settings can no longer be read.
+        let mut command = Command::new("/bin/sh");
         command
+            .arg("-c")
+            .arg(r#""$0" "$@"; echo "exit code $?."; read -r _"#)
+            .arg(env!("CARGO_BIN_EXE_nexthop"))
             .arg("--tui")
             .arg("--config")
             .arg(&config)
@@ -130,7 +136,8 @@ impl Tui {
         // SAFETY: an all-zero termios is valid, and tcgetattr fills it in.
         let settings = unsafe {
             let mut settings: libc::termios = std::mem::zeroed();
-            assert_eq!(libc::tcgetattr(self.terminal.as_raw_fd(), &mut settings), 0);
+            let read = libc::tcgetattr(self.terminal.as_raw_fd(), &mut settings);
+            assert_eq!(read, 0, "tcgetattr: {}", std::io::Error::last_os_error());
             settings
         };
         settings.c_lflag & (libc::ICANON | libc::ECHO) == libc::ICANON | libc::ECHO
@@ -159,15 +166,7 @@ fn runs_in_a_terminal_and_restores_it() {
     tui.wait_for("Stop it and quit?");
     tui.press("y");
 
-    let deadline = Instant::now() + TIMEOUT;
-    let status = loop {
-        if let Some(status) = tui.child.try_wait().unwrap() {
-            break status;
-        }
-        assert!(Instant::now() < deadline, "did not quit");
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert_eq!(status.code(), Some(0));
+    tui.wait_for("exit code 0.");
     tui.wait_for("\x1b[?1049l"); // leaves the alternate screen
     assert!(tui.is_in_normal_mode());
 }

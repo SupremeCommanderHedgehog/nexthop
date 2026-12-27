@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 While `nexthop` is pre-1.0, **minor** version bumps may include breaking changes;
 **patch** version bumps are backwards-compatible only.
 
+## [0.7.0](https://github.com/SupremeCommanderHedgehog/nexthop/compare/v0.6.5...v0.7.0) (2026-12-27)
+
+
+### Features
+
+* **gui:** deprecate the desktop GUI in favour of --tui ([636ce70](https://github.com/SupremeCommanderHedgehog/nexthop/commit/636ce706ab8c09c66ec1ae4a9a899459123c47c6))
+* **gui:** deprecate the desktop GUI in favour of --tui ([1ad3197](https://github.com/SupremeCommanderHedgehog/nexthop/commit/1ad3197999655c8a35ace362774c2669048c342f)), closes [#242](https://github.com/SupremeCommanderHedgehog/nexthop/issues/242)
+* **tui:** add a terminal interface with monitoring and relay control ([6917d16](https://github.com/SupremeCommanderHedgehog/nexthop/commit/6917d163bf803c5ced5bd6bfeae1af65b90d12d8))
+* **tui:** add a terminal interface with monitoring and relay control ([bfcf08b](https://github.com/SupremeCommanderHedgehog/nexthop/commit/bfcf08b0faec28cc95de7ff0a0efa957ff147ef3)), closes [#242](https://github.com/SupremeCommanderHedgehog/nexthop/issues/242)
+* **tui:** add the configuration form and preferences ([c55baec](https://github.com/SupremeCommanderHedgehog/nexthop/commit/c55baec8e7838341a6e55f7f5d2fcc7e3da9a747))
+* **tui:** add the configuration form and preferences ([19f2b1a](https://github.com/SupremeCommanderHedgehog/nexthop/commit/19f2b1a5ffe17053f5ef61210462545daa3510ae)), closes [#242](https://github.com/SupremeCommanderHedgehog/nexthop/issues/242)
+* **tui:** cover every config setting in the form ([7271811](https://github.com/SupremeCommanderHedgehog/nexthop/commit/7271811ad0d500657f82adbced1522b2a4d02596))
+* **tui:** cover every config setting in the form ([3801c39](https://github.com/SupremeCommanderHedgehog/nexthop/commit/3801c395c0bb1f6b6f08279d1a96a709b0377d18)), closes [#242](https://github.com/SupremeCommanderHedgehog/nexthop/issues/242)
+
+
+### Bug Fixes
+
+* **config:** keep transforms when saving and accept byte_swap_16/32 ([90a0af4](https://github.com/SupremeCommanderHedgehog/nexthop/commit/90a0af4f5f04cf805acba311ae675b805e9af836)), closes [#242](https://github.com/SupremeCommanderHedgehog/nexthop/issues/242)
+* **deps:** update serde and serde_json for security advisories ([73950f9](https://github.com/SupremeCommanderHedgehog/nexthop/commit/73950f9f03b53bbcb2eae8bbb9a9f38f07ee0f1d))
+* **deps:** update serde and serde_json for security advisories ([d2bf7d0](https://github.com/SupremeCommanderHedgehog/nexthop/commit/d2bf7d0ebe7299893970ce5cd534202bc7c8070b))
+* **relay:** fix hot reload after file replacement and trim dependencies ([a24d3eb](https://github.com/SupremeCommanderHedgehog/nexthop/commit/a24d3eb1059f12b7a88cd215355f58e4324b97f6))
+* **relay:** keep hot reload working when the config file is replaced ([3ac7d94](https://github.com/SupremeCommanderHedgehog/nexthop/commit/3ac7d945802bd96e5ae868fb9182bc8e22f00904)), closes [#242](https://github.com/SupremeCommanderHedgehog/nexthop/issues/242)
+* **relay:** report a source failure instead of exiting cleanly ([f8b8e5e](https://github.com/SupremeCommanderHedgehog/nexthop/commit/f8b8e5eb555058d460e789e55c9dc2d491080ad8)), closes [#242](https://github.com/SupremeCommanderHedgehog/nexthop/issues/242)
+* **tui:** connect the console opened by Windows release builds ([b76d176](https://github.com/SupremeCommanderHedgehog/nexthop/commit/b76d176737a9451f60b38b91ea5118fd5facefc4)), closes [#242](https://github.com/SupremeCommanderHedgehog/nexthop/issues/242)
+* **tui:** keep the unsaved changes marker visible with a long path ([0a4eee2](https://github.com/SupremeCommanderHedgehog/nexthop/commit/0a4eee2a43fd62334354a7b6de20070badbcdb4c)), closes [#242](https://github.com/SupremeCommanderHedgehog/nexthop/issues/242)
+
 ## [0.6.5](https://github.com/SupremeCommanderHedgehog/nexthop/compare/v0.6.4...v0.6.5) (2026-12-06)
 
 

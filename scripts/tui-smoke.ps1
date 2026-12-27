@@ -132,7 +132,12 @@ try {
     [TestConsole]::Press(0x74, [char]0)   # F5
     Wait-ForText "Running" | Out-Null
     [TestConsole]::Press(0x71, [char]0)   # F2
-    $screen = Wait-ForText "Uptime"
+    Wait-ForText "Uptime" | Out-Null
+    Start-Sleep -Seconds 1 # the first read can catch the screen half drawn
+    $screen = [TestConsole]::Screen()
+    if ($screen.Contains("Data source") -or -not $screen.Contains("Monitoring, every")) {
+        throw "the Monitoring tab is not drawn properly:`n$screen"
+    }
     [TestConsole]::Press(0x51, 'q')
     Wait-ForText "Stop it and quit?" | Out-Null
     [TestConsole]::Press(0x59, 'y')

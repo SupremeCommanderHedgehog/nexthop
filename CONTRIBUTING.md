@@ -11,36 +11,22 @@ private disclosure process in [SECURITY.md](SECURITY.md) instead.
 
 ## Dev setup
 
-You need:
-
-| Tool | Version |
-|------|---------|
-| Rust + Cargo | 1.77+ |
-| Node.js | 18+ |
-| npm | 9+ |
-| Tauri CLI | v2 (installed via `npm install`) |
-
-Platform prerequisites:
-
-- **Windows** — WebView2 runtime (pre-installed on Windows 11; installer
-  available from Microsoft).
-- **macOS** — Xcode Command Line Tools (`xcode-select --install`).
-- **Linux** — `libwebkit2gtk-4.1`, `libgtk-3`, and
-  `libayatana-appindicator3` (or `libappindicator3`). Package names vary
-  by distro.
+You need a current stable [Rust toolchain](https://rustup.rs), plus the
+Xcode Command Line Tools on macOS (`xcode-select --install`) or the
+Visual Studio C++ Build Tools on Windows.
 
 ## Building
 
-See the [Building](README.md#building) section in the README for the
-`npm install` / `npm run tauri dev` / `npm run tauri build` workflow.
+See the [Building](README.md#building) section in the README.
 
 ## Tests must pass
 
-Before opening a pull request, both test suites must be green:
+Before opening a pull request, the tests must be green, with and without
+the terminal interface:
 
 ```sh
-cd src-tauri && cargo test --workspace
-npm test
+cargo test --workspace
+cargo test --no-default-features
 ```
 
 CI runs the same checks; PRs with red CI will not be reviewed.

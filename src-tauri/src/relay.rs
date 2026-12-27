@@ -74,7 +74,7 @@ impl DestKey {
 /// `load_full()` once per packet to get a stable snapshot.
 pub(crate) type LiveChannels = Arc<ArcSwap<Vec<DestChannel>>>;
 
-/// Same lock-free pattern for the per-endpoint stats list the GUI reads
+/// Same lock-free pattern for the per-endpoint stats list the interface reads
 /// through `commands::get_stats`. Order is: source first, then each
 /// destination in current config order.
 pub type LiveStats = Arc<ArcSwap<Vec<Arc<Stats>>>>;
@@ -301,7 +301,7 @@ impl DestSupervisor {
 
         // Spawn the periodic stats reporter for this dest. It exits when
         // the global shutdown fires; we don't tie it to per-dest shutdown
-        // because the GUI may still want the final stats snapshot.
+        // because the interface may still want the final stats snapshot.
         tokio::spawn(crate::stats::run_reporter(
             Arc::clone(&stats_for_task),
             stats_interval,
@@ -360,7 +360,7 @@ impl DestSupervisor {
     }
 
     /// Spawn all entries described by `cfgs`, using pre-built `Stats`
-    /// (one per cfg, in matching order) so the GUI's startup snapshot
+    /// (one per cfg, in matching order) so the interface's startup snapshot
     /// of `Relay::live_stats` already has the right `Arc<Stats>`
     /// handles before `run()` reaches this point.
     pub fn spawn_initial(&mut self, cfgs: &[DestConfig], stats: &[Arc<Stats>]) {
@@ -574,13 +574,13 @@ async fn drive_all<F: Future>(futures: Vec<F>) {
 
 /// Setter for the live log-level filter. `lib.rs` installs the real
 /// implementation backed by a `tracing_subscriber::reload::Handle`; the
-/// GUI path and tests use the no-op default. The closure returns
+/// Tests use the no-op default. The closure returns
 /// `false` if the new filter string failed to parse so the caller can
 /// log a warning.
 pub type LogLevelSetter = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// For callers whose log subscriber has a fixed level.
-#[cfg_attr(not(any(feature = "gui", feature = "tui")), allow(dead_code))]
+#[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub fn noop_log_setter() -> LogLevelSetter {
     Arc::new(|_| false)
 }
@@ -598,13 +598,13 @@ pub struct Relay {
     /// Startup snapshot of per-destination `Stats`, in config order.
     /// After `run()` starts and the supervisor has handled a hot-reload
     /// add/remove, the canonical view lives in `live_stats`; this field
-    /// stays as the initial set so GUI/tests can read it from a
+    /// stays as the initial set so tests can read it from a
     /// not-yet-started `Relay`.
     pub dest_stats: Vec<Arc<Stats>>,
-    /// Lock-free view consumed by the GUI's `get_stats`. Source stats
+    /// Lock-free view consumed by the interface. Source stats
     /// first, then each destination in current config order. The
     /// supervisor swaps the inner `Vec` whenever destinations are added
-    /// or removed, so the GUI always reflects the live set without any
+    /// or removed, so the interface always reflects the live set without any
     /// per-poll coordination.
     pub live_stats: LiveStats,
     live_channels: LiveChannels,
@@ -652,7 +652,7 @@ impl Relay {
         // Live channels start empty; the supervisor populates them inside
         // `run()` once it has a tokio runtime to spawn destinations into.
         // Live stats can be pre-populated because Stats are pure data — the
-        // GUI / tests can read the initial set from `Relay::new` before
+        // tests can read the initial set from `Relay::new` before
         // `run()` starts.
         let live_channels: LiveChannels = Arc::new(ArcSwap::from_pointee(Vec::new()));
         let initial_stats_view: Vec<Arc<Stats>> = std::iter::once(Arc::clone(&source_stats))
@@ -674,9 +674,9 @@ impl Relay {
         }
     }
 
-    /// Clone the shutdown sender so external callers (e.g. the GUI) can stop
+    /// Clone the shutdown sender so external callers (e.g. the interface) can stop
     /// the relay without owning it.
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn shutdown_sender(&self) -> Arc<watch::Sender<bool>> {
         Arc::clone(&self.shutdown_tx)
     }

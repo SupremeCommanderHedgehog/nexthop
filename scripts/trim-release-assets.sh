@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Keep total release-package storage under a budget by deleting the
-# installer assets of the oldest releases first.
+# packages of the oldest releases first.
 #
 #   BUDGET_MB    total size allowed across all release assets (default 2048)
 #   KEEP_LATEST  newest releases that are never trimmed (default 3)

@@ -19,7 +19,7 @@ Closes #
 
 ## Checklist
 
-- [ ] Both test suites pass locally: `cd src-tauri && cargo test --workspace` and `npm test`
+- [ ] Tests pass locally: `cargo test --workspace`
 - [ ] `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean
 - [ ] Commits follow [Conventional Commits](https://www.conventionalcommits.org/) and are **signed** (`git commit -S`)
 - [ ] Docs updated (README / MANUAL / ADRs) if behavior or config changed

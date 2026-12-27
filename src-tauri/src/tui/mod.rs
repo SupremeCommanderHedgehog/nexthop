@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026-present Patrick S Connallon
 
-//! The terminal interface, started with `--tui`.
+//! The terminal interface, which runs unless `--no-gui` is given.
 
 mod app;
 mod config_form;
@@ -33,12 +33,9 @@ const TICK: Duration = Duration::from_millis(200);
 
 /// Run the interface until the user quits; returns the exit code.
 pub fn run(config: Option<PathBuf>) -> i32 {
-    #[cfg(all(windows, not(debug_assertions), feature = "gui"))]
-    open_console();
-
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         eprintln!(
-            "fatal: --tui needs an interactive terminal; use --no-gui to run the relay without one"
+            "fatal: no interactive terminal; use --no-gui to run the relay without the interface"
         );
         return 2;
     }
@@ -145,38 +142,4 @@ fn restore_terminal() {
         ratatui::crossterm::cursor::Show
     );
     let _ = disable_raw_mode();
-}
-
-/// Release builds with the GUI start without a console on Windows, so the
-/// terminal interface has to open its own.
-#[cfg(all(windows, not(debug_assertions), feature = "gui"))]
-fn open_console() {
-    use std::os::windows::io::IntoRawHandle;
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn AllocConsole() -> i32;
-        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
-    }
-    const STDIN: u32 = -10i32 as u32;
-    const STDOUT: u32 = -11i32 as u32;
-    const STDERR: u32 = -12i32 as u32;
-
-    // SAFETY: takes no arguments, and fails harmlessly when the process
-    // already has a console.
-    if unsafe { AllocConsole() } == 0 {
-        return;
-    }
-    // Handles inherited from the parent still point elsewhere.
-    for (which, name) in [(STDIN, "CONIN$"), (STDOUT, "CONOUT$"), (STDERR, "CONOUT$")] {
-        let opened = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(name);
-        if let Ok(console) = opened {
-            // SAFETY: the handle is valid, and stays open for the rest of
-            // the program because into_raw_handle gives up ownership.
-            unsafe { SetStdHandle(which, console.into_raw_handle().cast()) };
-        }
-    }
 }

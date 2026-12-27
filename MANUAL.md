@@ -1,7 +1,7 @@
 # nexthop Manual
 
 A raw TCP/UDP relay with cross-protocol forwarding, multicast support, per-destination
-back-pressure, rate limiting, live config reload, and an optional graphical interface.
+back-pressure, rate limiting, live config reload, and an interactive terminal interface.
 
 The CLI, the TOML config schema documented below, the `/health` /
 `/stats` / `/metrics` endpoints, and the process exit codes are all
@@ -18,23 +18,26 @@ nexthop [OPTIONS]
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--config <FILE>` | `-c` | `nexthop.toml` | Path to the TOML configuration file. |
-| `--log-format <FORMAT>` | — | `text` | Log output format. `text` emits human-readable lines; `json` emits newline-delimited JSON suitable for Loki, Datadog, and similar aggregators. |
-| `--no-gui` | — | *(GUI enabled)* | Disable the graphical interface and run in headless / command-line mode. |
-| `--tui` | — | *(GUI enabled)* | Run the [terminal interface](#terminal-interface) instead of the GUI. Cannot be combined with `--no-gui`. |
+| `--config <FILE>` | `-c` | see below | Path to the TOML configuration file. |
+| `--log-format <FORMAT>` | — | `text` | Log output format, with `--no-gui`. `text` emits human-readable lines; `json` emits newline-delimited JSON suitable for Loki, Datadog, and similar aggregators. |
+| `--no-gui` | — | off | Run the relay without the terminal interface, logging to stdout. |
+| `--tui` | — | on | Run the [terminal interface](#terminal-interface). This is the default. Cannot be combined with `--no-gui`. |
 | `--help` | `-h` | — | Print help and exit. |
 | `--version` | `-V` | — | Print version and exit. |
+
+Without `--config`, `--no-gui` reads `nexthop.toml` in the current folder, and the
+terminal interface uses the file in your [user data folder](#terminal-interface).
 
 ### Examples
 
 ```sh
-# Launch with the GUI (default)
-nexthop --config nexthop.toml
+# Terminal interface (default)
+nexthop
 
-# Use a non-default config path
+# The same, with a config file of your choice
 nexthop --config /etc/relay/production.toml
 
-# Headless mode — no GUI, logs to stdout
+# Headless mode — logs to stdout
 nexthop --no-gui --config /etc/relay/production.toml
 
 # Emit JSON logs for a log aggregator (headless)
@@ -49,64 +52,11 @@ environment variable, which takes precedence).
 
 ---
 
-## Graphical interface
-
-> **Deprecated.** The GUI will be removed in a later release. The
-> [terminal interface](#terminal-interface) replaces it.
-
-By default nexthop opens a native GUI window. The GUI has three tabs accessible from
-the top bar:
-
-### Configuration tab (⚙)
-
-Provides a form-based editor for every config field. Changes are applied by clicking
-**Save Configuration**, which writes the TOML file to disk. The relay must be stopped
-before configuration can be saved.
-
-- **Start / Stop** — The top-right area shows the relay's current state (● Running /
-  ● Stopped) and a **▶ Start** or **■ Stop** button.
-- **Data Source** — Cast mode, protocol, mode, IP version, IP address, port. Multicast
-  and reconnect fields appear only when relevant.
-- **Data Destinations** — A table of destination rows (Cast, Mode, Proto, IP Ver, IP
-  Address, Port, Overflow, Name). Use **+ Add Destination** to add rows; the **✕** button
-  removes a row. Advanced multicast/reconnect settings appear in a collapsible section
-  below the table.
-- **General Settings** — Log level, stats interval, channel capacity, max payload,
-  health port.
-- **Rate Limit** — Enable checkbox reveals bytes/second and burst size fields.
-- **Status bar** — A dismissible status bar at the bottom shows success and error
-  messages from save/start/stop operations.
-
-### Monitoring tab (📊)
-
-Displays live per-endpoint statistics while the relay is running. If the relay is
-stopped the tab shows a placeholder message.
-
-- **Source card** — RX bytes, message count, active/total connections, errors, uptime.
-- **Destination cards** — TX bytes, message count, active/total connections, errors,
-  dropped packets (queue overflow), uptime.
-- **Refresh interval** — A drag-value control (top-right) adjusts how often the
-  statistics panels repaint (0.1 s – 60 s).
-
-### Preferences tab (🎨)
-
-Visual preferences. The toggle takes effect immediately; click **Save Preferences** to
-persist the choice across restarts.
-
-| Control | Description |
-|---------|-------------|
-| Dark mode | Switches the UI between dark and light themes. |
-
-Preferences are stored in **`preferences.toml`** in the same directory as the config
-file. The file is created automatically on first save.
-
----
-
 ## Terminal interface
 
-`nexthop --tui` runs an interactive interface in the terminal and
-replaces the desktop GUI. Without `--config` it uses the same config file as the
-GUI, whose path is shown at the top of the screen:
+`nexthop` runs an interactive interface in the terminal. The path of its config file is
+shown at the top of the screen. Without `--config` it is the file the former desktop app
+used, so settings made there carry over:
 
 | OS | Default config file |
 |----|---------------------|
@@ -137,7 +87,7 @@ invalid values are marked as you type.
 | `Delete` | Remove a destination (on its summary line) or a transform. |
 | `Shift` + `↑` / `↓` | On a transform, move it earlier or later in the pipeline. |
 
-Starting the relay saves changes first, as in the GUI, and saving needs the relay to be
+Starting the relay saves changes first, and saving needs the relay to be
 stopped. Saving rewrites the file without its comments, so the form asks first if there
 are any.
 
@@ -150,8 +100,8 @@ are any.
 | `l` | Switch the log between a panel, full screen and hidden. |
 | `s`, `q` | Start or stop the relay; quit. |
 
-**Preferences** switches between the dark and light theme, stored in the same
-`preferences.toml` as the GUI's.
+**Preferences** switches between the dark and light theme. `Ctrl-S` stores the
+choice in `preferences.toml`, next to the config file.
 
 It needs an interactive terminal, and exits with code 2 without one. To run the relay
 as a service, use `--no-gui`.
@@ -511,7 +461,7 @@ else logs a targeted warning naming what needs a restart.
 |-------|----------------|
 | `[rate_limit]` (whole section, including removal) | Applied on the next packet at every destination that falls back to the global bucket. |
 | `[[destinations]]` `rate_limit` | New private bucket installed; takes effect on the destination's next write. Removing the per-dest entry reverts that destination to the global bucket. |
-| `general.log_level` | Filter is swapped on the underlying `tracing` subscriber; new lines respect the new level immediately. Headless mode only — the GUI uses a fixed subscriber. |
+| `general.log_level` | Filter is swapped on the underlying `tracing` subscriber; new lines respect the new level immediately. |
 | `general.stats_interval_secs` | Each reporter re-reads the value on its next tick. A change applied mid-tick takes effect on the following cycle. |
 | `[[destinations]]` `overflow_policy` | Read by the source fan-out per packet, so the next packet observes the new policy. |
 | `[[destinations]]` `reconnect_delay_ms` | Read by the destination task on each reconnect attempt; takes effect on the next reconnect, not mid-sleep. |

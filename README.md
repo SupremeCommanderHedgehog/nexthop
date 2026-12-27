@@ -3,25 +3,62 @@
 [![Rust CI](https://github.com/SupremeCommanderHedgehog/nexthop/actions/workflows/rust.yml/badge.svg)](https://github.com/SupremeCommanderHedgehog/nexthop/actions/workflows/rust.yml)
 [![Latest release](https://img.shields.io/github/v/release/SupremeCommanderHedgehog/nexthop?sort=semver)](https://github.com/SupremeCommanderHedgehog/nexthop/releases)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE.md)
-[![Rust 1.77+](https://img.shields.io/badge/rust-1.77%2B-orange.svg)](#requirements)
 
 A raw TCP/UDP relay with cross-protocol forwarding, multicast/broadcast support,
 per-destination back-pressure, token-bucket rate limiting, and live config reload.
-Ships as a native desktop app (Tauri v2 + React) with an optional headless mode
-for running as a service or in CI pipelines.
+A single program with an interactive terminal interface, and a headless mode for
+running as a service or in CI pipelines.
 
 ---
 
 ## Download
 
-Installers for every version are attached to its
-[GitHub release](https://github.com/SupremeCommanderHedgehog/nexthop/releases/latest):
+Every [GitHub release](https://github.com/SupremeCommanderHedgehog/nexthop/releases/latest)
+has a zip per platform:
 
-| Platform | Files |
-|----------|-------|
-| Windows (x64) | `nexthop_<version>_x64-setup.exe` or `nexthop_<version>_x64_en-US.msi` |
-| macOS (Apple Silicon + Intel) | `nexthop_<version>_universal.dmg` |
-| Linux (x86_64) | `.deb` (Debian/Ubuntu), `.rpm` (Fedora/RHEL), or `.AppImage` (any distro) |
+| Platform | File |
+|----------|------|
+| Windows (x64) | `nexthop-v<version>-windows-x86_64.zip` |
+| macOS (Apple Silicon + Intel) | `nexthop-v<version>-macos-universal.zip` |
+| Linux (x86_64, glibc 2.35 or newer) | `nexthop-v<version>-linux-x86_64.zip` |
+
+Unzip it anywhere and run `nexthop` from a terminal; there is nothing to install. To
+check a download, compare it with the release's `SHA256SUMS`:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS      # Linux
+shasum -a 256 --check --ignore-missing SHA256SUMS  # macOS
+Get-FileHash nexthop-*.zip                         # Windows (PowerShell)
+```
+
+The checksums show that a download is intact. To check that it was built from this
+repository's source by its release workflow, use the
+[GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify nexthop-*.zip --repo SupremeCommanderHedgehog/nexthop
+```
+
+The programs are not signed, so the system may warn about them:
+
+- **Windows** — SmartScreen: choose **More info**, then **Run anyway**.
+- **macOS** — remove the download mark with
+  `xattr -d com.apple.quarantine nexthop`, run in the unzipped folder.
+
+### Upgrading from the desktop app
+
+Versions up to 0.7 came with a desktop app and installers. The terminal interface
+replaces it and opens the same config file, so your settings carry over. Removing the
+old app does not need the config; if an uninstaller offers to delete the app's data,
+decline.
+
+| Installed from | Remove it with |
+|----------------|----------------|
+| `.exe`, `.msi` | Windows **Settings → Apps** |
+| `.dmg` | Drag **nexthop** from Applications to the Trash |
+| `.deb` | `sudo apt remove nexthop` |
+| `.rpm` | `sudo dnf remove nexthop` |
+| `.AppImage` | Delete the file |
 
 ---
 
@@ -34,76 +71,34 @@ Installers for every version are attached to its
 - **Token-bucket rate limiting** — configurable bytes/sec cap with burst allowance
 - **Live config reload** — rate limiter updates take effect on the next packet without a restart
 - **Health endpoint** — optional HTTP `/health`, `/stats`, and Prometheus `/metrics` server for monitoring
-- **GUI + headless** — full graphical interface for interactive use; `--no-gui` for server deployments
+- **Terminal interface + headless** — a form for every setting, live statistics and logs; `--no-gui` for server deployments
 - **Dark / light theme**
-
----
-
-## Requirements
-
-| Tool | Version |
-|------|---------|
-| Rust + Cargo | 1.77+ |
-| Node.js | 20.19+ (or 22.12+) |
-| npm | 9+ |
-| Tauri CLI | v2 (installed via npm) |
-
-### Platform prerequisites
-
-- **Windows** — WebView2 runtime (pre-installed on Windows 11; installer available from Microsoft)
-- **macOS** — Xcode Command Line Tools; **macOS 13.3 (Ventura) or newer** — the UI uses Tailwind CSS v4, which requires a Safari 16.4+ WebKit engine (Safari 16.4 shipped in macOS 13.3)
-- **Linux** — `libwebkit2gtk-4.1`, `libgtk-3`, `libayatana-appindicator3` (or `libappindicator3`)
 
 ---
 
 ## Building
 
+With a current stable [Rust toolchain](https://rustup.rs):
+
 ```sh
-# Install frontend dependencies (first time only)
-npm install
-
-# Development build — hot-reload frontend + live Tauri window
-npm run tauri:dev
-
-# Production build (output in src-tauri/target/release/)
-npm run tauri:build
+cargo build --release                        # target/release/nexthop
+cargo build --release --no-default-features  # headless only, fewer dependencies
 ```
-
-Both scripts pass `--features` to the Tauri CLI so the `gui` /
-`custom-protocol` cargo features stay on through the
-`--no-default-features` flag the Tauri CLI applies internally. See
-[#71](https://github.com/SupremeCommanderHedgehog/nexthop/issues/71)
-for background.
 
 ---
 
 ## Running
 
-### GUI mode (default, deprecated)
-
-> The desktop GUI is deprecated and will be removed in a later release. Use the
-> [terminal interface](#terminal-interface) instead: it opens the same config file and
-> covers every setting. After the removal, downloads will be zip files instead of
-> installers.
+### Terminal interface (default)
 
 ```sh
+nexthop
 nexthop --config nexthop.toml
 ```
 
-Opens the desktop window. The **Configuration** tab loads the config file and lets
-you start/stop the relay. The **Monitoring** tab shows live per-endpoint statistics.
-
-### Terminal interface
-
-```sh
-nexthop --tui
-```
-
 Edits the configuration, starts and stops the relay, and shows live statistics and
-logs in the terminal.
-It replaces the desktop GUI
-([#242](https://github.com/SupremeCommanderHedgehog/nexthop/issues/242)); see
-[MANUAL.md](MANUAL.md#terminal-interface) for the keys.
+logs. Without `--config` it uses a config file in your user data folder. See
+[MANUAL.md](MANUAL.md#terminal-interface) for its location and the keys.
 
 ### Headless mode
 
@@ -120,10 +115,10 @@ The relay starts immediately and logs to stdout. Ctrl-C triggers a graceful shut
 
 | Flag | Short | Default | Description |
 |------|-------|---------|-------------|
-| `--config <FILE>` | `-c` | `nexthop.toml` | Path to the TOML config file |
-| `--log-format <FORMAT>` | — | `text` | `text` or `json` |
-| `--no-gui` | — | *(GUI on)* | Run headless without opening a window |
-| `--tui` | — | *(GUI on)* | Run the terminal interface instead of the GUI |
+| `--config <FILE>` | `-c` | `nexthop.toml` with `--no-gui`, otherwise in your user data folder | Path to the TOML config file |
+| `--log-format <FORMAT>` | — | `text` | `text` or `json`, with `--no-gui` |
+| `--no-gui` | — | off | Run headless, without the terminal interface |
+| `--tui` | — | on | Run the terminal interface. The default, so rarely needed |
 | `--help` | `-h` | — | Print help |
 | `--version` | `-V` | — | Print version |
 
@@ -150,7 +145,8 @@ address         = "127.0.0.1:20000"
 overflow_policy = "drop_newest"
 ```
 
-Save as `nexthop.toml` and run `nexthop`. See [MANUAL.md](MANUAL.md) for the full
+Save as `nexthop.toml` and run `nexthop --config nexthop.toml`, or fill in the same
+settings in the form. See [MANUAL.md](MANUAL.md) for the full
 configuration reference, including multicast, rate limiting, and the health endpoint.
 
 ---
@@ -158,14 +154,7 @@ configuration reference, including multicast, rate limiting, and the health endp
 ## Testing
 
 ```sh
-# Rust unit tests
-cd src-tauri && cargo test
-
-# TypeScript unit tests
-npm test
-
-# TypeScript tests in watch mode
-npm run test:watch
+cargo test --workspace
 ```
 
 ---
@@ -201,7 +190,7 @@ attached to the GitHub release page:
 | `nexthop-vX.Y.Z.cdx.json` | [CycloneDX 1.5 JSON](https://cyclonedx.org/) |
 
 Both are generated by `anchore/syft` in the release workflow and cover
-the Rust and npm dependency graphs of the tagged commit. Either format
+the Rust dependency graph of the tagged commit. Either format
 is consumable by standard supply-chain tooling — e.g. Grype, Trivy,
 Dependency-Track.
 
@@ -212,7 +201,7 @@ Dependency-Track.
 [COMPATIBILITY.md](COMPATIBILITY.md) defines what counts as a breaking
 change. The config schema, CLI flags, HTTP endpoints, and exit codes
 are the contractual surfaces; internal Rust APIs, log text, and the
-GUI are not. Read this before you write tooling against `nexthop`.
+terminal interface's layout are not. Read this before you write tooling against `nexthop`.
 
 ---
 

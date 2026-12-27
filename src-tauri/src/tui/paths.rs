@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026-present Patrick S Connallon
 
-//! Where the config lives when no `--config` is given: the same folder
-//! the GUI uses, so settings made there carry over.
+//! Where the config lives when no `--config` is given: the folder the
+//! former desktop app used, so settings made there carry over.
 
 use std::path::PathBuf;
 
-/// Must match `identifier` in `tauri.conf.json`.
+/// The former desktop app's identifier. Changing it would orphan configs.
 const APP_ID: &str = "me.krypte.nexthop";
 
 pub fn default_config() -> PathBuf {
@@ -29,17 +29,10 @@ fn data_dir(env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     base.map(|base| base.join(APP_ID))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix, not(target_os = "macos")))]
 mod tests {
     use super::*;
 
-    #[test]
-    fn app_id_matches_the_gui() {
-        let conf = include_str!("../../tauri.conf.json");
-        assert!(conf.contains(&format!("\"identifier\": \"{APP_ID}\"")));
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn linux_follows_xdg_then_home() {
         let env = |xdg: Option<&'static str>| {

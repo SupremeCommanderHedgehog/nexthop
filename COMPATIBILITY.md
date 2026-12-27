@@ -106,18 +106,16 @@ Adding **new** counters or **new** JSON fields is **not** breaking.
 Renaming an existing one, removing it, changing its type, or
 changing the meaning of an existing label is.
 
-### `preferences.toml` (GUI mode)
+### `preferences.toml`
 
-When the desktop app saves user preferences, the on-disk schema is
+When the terminal interface saves user preferences, the on-disk schema is
 part of the contract:
 
 - The set of keys (currently: `dark_mode`).
 - The TOML type of each.
 - The default value applied when a key is missing.
 
-The file's location on disk (the app data directory) and how it is
-discovered are **not** frozen — both depend on the OS and on Tauri's
-own resolution rules.
+The file's location on disk is **not** frozen.
 
 ### Exit codes
 
@@ -127,7 +125,7 @@ The headless binary's documented exit codes are part of the contract:
 |------|---------|
 | `0`  | Relay started, ran, and shut down cleanly (via SIGINT, SIGTERM, or end-of-stream from a TCP-client source). |
 | `1`  | Fatal error before or during relay startup — config failed to load or validate, source bind failed, or the relay terminated with an unrecoverable runtime error. The error is logged before exit. |
-| `2`  | GUI mode requested (no `--no-gui`) but the binary was built without the `gui` feature. A fatal message is printed to stderr. Also: `--tui` was used without an interactive terminal or in a build without the `tui` feature, or the command line was invalid. |
+| `2`  | The terminal interface was requested (no `--no-gui`) without an interactive terminal, or in a build without the `tui` feature; a fatal message is printed to stderr. Also: the command line was invalid. |
 
 Process supervisors (systemd, k8s, docker) can rely on these codes:
 a `0` exit means "deliberately stopped", anything else means
@@ -173,29 +171,11 @@ In JSON log format, the message text appears under the `message`
 field but the contract still applies: parse on structured fields,
 not on `message`.
 
-### Tauri IPC command names and payloads
+### Terminal interface layout, wording, and keys
 
-The desktop GUI communicates with its embedded backend through
-Tauri's `invoke` mechanism. The command names
-(`get_config`, `start_relay`, `get_stats`, etc.) and their argument
-and return shapes are internal to the app — they can be renamed or
-reshaped between any two releases.
-
-External tools must not depend on them. Use the HTTP endpoints
-instead.
-
-### GUI layout, wording, and theme
-
-Visual choices in the desktop app are not contractual:
-
-- Tab order and labels.
-- Colour scheme; dark / light theming details.
-- Button text, modal copy, error message wording.
-- Iconography.
-- Screenshot- or pixel-based asserts will break.
-
-The set of *capabilities* the GUI exposes (config edit, start/stop,
-live stats view, preferences) is editorial direction, not an API.
+The terminal interface is for people, not scripts. Its tabs, wording,
+colours and key bindings can change in any release, and nothing should
+parse its screen. Use `--no-gui` and the HTTP endpoints instead.
 
 ---
 
@@ -233,7 +213,7 @@ file does not miss the warning.
 | `/health` | `curl http://localhost:<port>/health` returns `200 OK`. |
 | `/stats` | A schema-validating consumer (e.g. a `jq` script) succeeds against a fresh snapshot. |
 | `/metrics` | `promtool check metrics` against a fresh scrape succeeds; existing alert rules continue to match the same metric/label combinations. |
-| `preferences.toml` | The GUI starts and the persisted theme is honoured. |
+| `preferences.toml` | The terminal interface starts and the persisted theme is honoured. |
 | Exit codes | `kill -TERM` and Ctrl-C both produce exit `0`; an invalid config produces exit `1`. |
 
 If any of these fail on a same-major upgrade, that's a regression —

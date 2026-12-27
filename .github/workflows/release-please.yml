@@ -3,8 +3,7 @@ name: release-please
 # release-please watches Conventional-Commit messages landing on
 # `master` and maintains a single, always-up-to-date release PR.
 # Merging that PR cuts a tagged release, updates CHANGELOG.md, and
-# bumps the version in `package.json`, `package-lock.json`,
-# `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`.
+# bumps the version in `src-tauri/Cargo.toml` and the lockfiles.
 #
 # Trade-off documented in `docs/adr/0001-conventional-commits-and-release-please.md`:
 # the bot-pushed release-please branch is **not** GPG-signed. Branch
@@ -41,4 +40,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.release.outputs.tag_name }}
-        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" -f tag="$TAG"
+        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"

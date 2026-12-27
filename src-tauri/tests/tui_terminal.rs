@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026-present Patrick S Connallon
 
-//! Drives `nexthop --tui` in a real pseudo-terminal: start the relay,
+//! Drives the terminal interface in a real pseudo-terminal: start the relay,
 //! quit, and check that the terminal is left as it was found.
 //! `scripts/tui-smoke.ps1` does the same on Windows.
 #![cfg(all(unix, feature = "tui"))]
@@ -74,9 +74,10 @@ impl Tui {
             .arg("-c")
             .arg(r#""$0" "$@"; echo "exit code $?."; read -r _"#)
             .arg(env!("CARGO_BIN_EXE_nexthop"))
-            .arg("--tui")
-            .arg("--config")
-            .arg(&config)
+            // The default file name must mean this folder's file, not the
+            // one in the user's data folder.
+            .args(["--config", "nexthop.toml"])
+            .current_dir(&dir)
             .env("TERM", "xterm-256color")
             .stdin(terminal.try_clone().unwrap())
             .stdout(terminal.try_clone().unwrap())
@@ -91,7 +92,7 @@ impl Tui {
                 Ok(())
             });
         }
-        let child = command.spawn().expect("spawn nexthop --tui");
+        let child = command.spawn().expect("spawn nexthop");
 
         let output = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&output);
@@ -156,6 +157,7 @@ impl Drop for Tui {
 fn runs_in_a_terminal_and_restores_it() {
     let mut tui = Tui::start();
     tui.wait_for("Data source");
+    tui.wait_for("Config: nexthop.toml");
     assert!(!tui.is_in_normal_mode());
 
     tui.press("\x12"); // Ctrl-R

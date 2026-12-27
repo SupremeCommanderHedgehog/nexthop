@@ -1,12 +1,10 @@
 /target
 /.claude
-/dist
-/node_modules
 /src-tauri/target
 
-# Tauri codegen output. Regenerated on every build and named per build host
-# (linux-schema.json, windows-schema.json, ...), so it dirties the tree
-# differently depending on who built last.
+# Left behind in older checkouts by the former desktop app. Safe to delete.
+/dist
+/node_modules
 /src-tauri/gen/schemas
 
 # Developer-local runtime config. Use config.example.toml as the template;
@@ -14,8 +12,8 @@
 /nexthop.toml
 /src-tauri/nexthop.toml
 
-# Secret material — never commit. A relay that terminates TLS or signs Tauri
-# updates is exactly where a stray key ends up.
+# Secret material — never commit. A network relay's
+# checkout is exactly where a stray key ends up.
 .env
 .env.*
 !.env.example

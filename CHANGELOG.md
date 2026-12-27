@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 While `nexthop` is pre-1.0, **minor** version bumps may include breaking changes;
 **patch** version bumps are backwards-compatible only.
 
+## [0.9.0](https://github.com/SupremeCommanderHedgehog/nexthop/compare/v0.8.0...v0.9.0) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **relay:** a config with a top-level [source] and [[destinations]] is no longer accepted. MANUAL.md explains how to change such a file.
+
+### Features
+
+* **relay:** add, remove and change inputs while running ([2d5ddf2](https://github.com/SupremeCommanderHedgehog/nexthop/commit/2d5ddf2738646069bc5558d74000b292f3ecdb0d))
+* **relay:** add, remove and change inputs while running ([5a72d1a](https://github.com/SupremeCommanderHedgehog/nexthop/commit/5a72d1a289428f5d7001de0ad14a0e36b63b785e)), closes [#256](https://github.com/SupremeCommanderHedgehog/nexthop/issues/256)
+* **relay:** several inputs, each with its own outputs ([bdb1ed0](https://github.com/SupremeCommanderHedgehog/nexthop/commit/bdb1ed018254c0e398c155c85558a88af0f4f6c9)), closes [#256](https://github.com/SupremeCommanderHedgehog/nexthop/issues/256)
+* **tui:** edit several inputs and convert old config files ([2fb09cf](https://github.com/SupremeCommanderHedgehog/nexthop/commit/2fb09cfbe598b6359ed7f7f4be580692d6ad51db))
+* **tui:** edit several inputs and convert old config files ([434208a](https://github.com/SupremeCommanderHedgehog/nexthop/commit/434208ab307943a1e9b3af10b645fbb0acf3a4bf)), closes [#256](https://github.com/SupremeCommanderHedgehog/nexthop/issues/256)
+
 ## [0.8.0](https://github.com/SupremeCommanderHedgehog/nexthop/compare/v0.7.0...v0.8.0) (2026-12-27)
 
 

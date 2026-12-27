@@ -30,6 +30,7 @@ thiserror          = "2"
 # No `color` / `suggestions`: they only affect help and error styling.
 clap               = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 if-addrs           = { version = "0.15", optional = true }  # address lists in the GUI
+ratatui            = { version = "0.30", default-features = false, features = ["crossterm"], optional = true }
 arc-swap           = "1"
 regex              = "1"
 
@@ -51,6 +52,8 @@ libc = "0.2"
 # layers Tauri's custom-protocol asset embedding on top of `gui`. The
 # default keeps existing behavior — `cargo build` at the repo root
 # still produces the desktop app.
-default         = ["custom-protocol"]
+default         = ["custom-protocol", "tui"]
 gui             = ["dep:tauri", "dep:tauri-build", "dep:if-addrs"]
 custom-protocol = ["gui", "tauri/custom-protocol"]
+# The terminal interface (`--tui`). Independent of `gui`.
+tui             = ["dep:ratatui"]

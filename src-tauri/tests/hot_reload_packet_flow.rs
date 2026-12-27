@@ -36,7 +36,9 @@ log_level = "warn"
 stats_interval_secs = 3600
 channel_capacity = 64
 
-[source]
+[[routes]]
+
+[routes.source]
 protocol = "udp"
 mode = "server"
 address = "127.0.0.1:{source_port}"
@@ -44,7 +46,7 @@ address = "127.0.0.1:{source_port}"
     );
     for p in dest_ports {
         cfg.push_str(&format!(
-            "\n[[destinations]]\nprotocol = \"udp\"\nmode = \"client\"\naddress = \"127.0.0.1:{p}\"\n"
+            "\n[[routes.destinations]]\nprotocol = \"udp\"\nmode = \"client\"\naddress = \"127.0.0.1:{p}\"\n"
         ));
     }
     let mut f = std::fs::File::create(path).expect("create config");

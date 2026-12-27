@@ -6,7 +6,7 @@
 
 use crate::config::{
     CastMode, DestConfig, EndpointConfig, EndpointMode, GeneralConfig, OverflowPolicy, Protocol,
-    RateLimitConfig, RelayConfig,
+    RateLimitConfig, RelayConfig, RouteConfig,
 };
 use std::net::{IpAddr, SocketAddr};
 
@@ -41,6 +41,14 @@ pub fn default_config() -> RelayConfig {
             health_port: None,
             health_bind_addr: None,
         },
+        rate_limit: None,
+        routes: vec![default_route()],
+    }
+}
+
+pub fn default_route() -> RouteConfig {
+    RouteConfig {
+        enabled: true,
         source: default_endpoint(EndpointMode::Server, "0.0.0.0:5000"),
         rate_limit: None,
         destinations: vec![default_destination()],

@@ -213,6 +213,8 @@ pub enum Request {
 
 pub struct ConfigForm {
     config: RelayConfig,
+    /// The input being edited, by index.
+    route: usize,
     /// The config as last loaded or saved.
     saved: RelayConfig,
     /// Text that is not a valid value yet, kept as typed.
@@ -238,6 +240,7 @@ impl ConfigForm {
             saved: config.clone(),
             expanded: Vec::new(),
             config,
+            route: 0,
             drafts: HashMap::new(),
             focus: Field::Cast(End::Source),
             cursor: 0,
@@ -265,7 +268,7 @@ impl ConfigForm {
 
     /// Show a single destination in full, but only the summaries of more.
     fn fold_destinations(&mut self) {
-        let n = self.config.destinations.len();
+        let n = self.config.routes[self.route].destinations.len();
         self.expanded = vec![n == 1; n];
     }
 
@@ -307,15 +310,15 @@ impl ConfigForm {
 
     fn endpoint(&self, end: End) -> &EndpointConfig {
         match end {
-            End::Source => &self.config.source,
-            End::Dest(i) => &self.config.destinations[i].base,
+            End::Source => &self.config.routes[self.route].source,
+            End::Dest(i) => &self.config.routes[self.route].destinations[i].base,
         }
     }
 
     fn endpoint_mut(&mut self, end: End) -> &mut EndpointConfig {
         match end {
-            End::Source => &mut self.config.source,
-            End::Dest(i) => &mut self.config.destinations[i].base,
+            End::Source => &mut self.config.routes[self.route].source,
+            End::Dest(i) => &mut self.config.routes[self.route].destinations[i].base,
         }
     }
 
@@ -361,7 +364,11 @@ impl ConfigForm {
 
     fn transform_rows(&self, i: usize) -> Vec<Row> {
         let mut rows = Vec::new();
-        for (j, t) in self.config.destinations[i].transforms.iter().enumerate() {
+        for (j, t) in self.config.routes[self.route].destinations[i]
+            .transforms
+            .iter()
+            .enumerate()
+        {
             rows.push(Row::Field(Field::Transform(i, j)));
             match t {
                 TransformConfig::DropSmallerThan { .. }
@@ -385,26 +392,26 @@ impl ConfigForm {
     fn rate(&self, dest: Option<usize>) -> &Option<RateLimitConfig> {
         match dest {
             None => &self.config.rate_limit,
-            Some(i) => &self.config.destinations[i].rate_limit,
+            Some(i) => &self.config.routes[self.route].destinations[i].rate_limit,
         }
     }
 
     fn rate_mut(&mut self, dest: Option<usize>) -> &mut Option<RateLimitConfig> {
         match dest {
             None => &mut self.config.rate_limit,
-            Some(i) => &mut self.config.destinations[i].rate_limit,
+            Some(i) => &mut self.config.routes[self.route].destinations[i].rate_limit,
         }
     }
 
     fn transform(&self, i: usize, j: usize) -> &TransformConfig {
-        &self.config.destinations[i].transforms[j]
+        &self.config.routes[self.route].destinations[i].transforms[j]
     }
 
     fn rows(&self) -> Vec<Row> {
         let mut rows = vec![Row::Heading("Data source")];
         rows.extend(self.endpoint_rows(End::Source));
         rows.extend([Row::Blank, Row::Heading("Data destinations")]);
-        for i in 0..self.config.destinations.len() {
+        for i in 0..self.config.routes[self.route].destinations.len() {
             rows.push(Row::Field(Field::Summary(i)));
             if self.expanded[i] {
                 rows.extend(self.endpoint_rows(End::Dest(i)));
@@ -471,7 +478,7 @@ impl ConfigForm {
     fn summary(&self, i: usize) -> String {
         let e = self.endpoint(End::Dest(i));
         let arrow = if self.expanded[i] { '▾' } else { '▸' };
-        let dest = &self.config.destinations[i];
+        let dest = &self.config.routes[self.route].destinations[i];
         let mut extras = String::new();
         if dest.rate_limit.is_some() {
             extras.push_str("  +rate limit");
@@ -525,7 +532,9 @@ impl ConfigForm {
             }
             Ttl(end) => self.endpoint(end).multicast_ttl.to_string(),
             Reconnect(end) => optional(self.endpoint(end).reconnect_delay_ms),
-            Overflow(i) => overflow_name(self.config.destinations[i].overflow_policy).into(),
+            Overflow(i) => {
+                overflow_name(self.config.routes[self.route].destinations[i].overflow_policy).into()
+            }
             LogLevel => general.log_level.clone(),
             StatsInterval => general.stats_interval_secs.to_string(),
             ChannelCapacity => general.channel_capacity.to_string(),
@@ -603,7 +612,7 @@ impl ConfigForm {
                 let n = whole_number(text, 0)?;
                 if let TransformConfig::DropSmallerThan { n_bytes }
                 | TransformConfig::DropLargerThan { n_bytes } =
-                    &mut self.config.destinations[i].transforms[j]
+                    &mut self.config.routes[self.route].destinations[i].transforms[j]
                 {
                     *n_bytes = n;
                 }
@@ -616,7 +625,7 @@ impl ConfigForm {
                     return Err("not a valid regular expression");
                 }
                 if let TransformConfig::RegexFilter { pattern, .. } =
-                    &mut self.config.destinations[i].transforms[j]
+                    &mut self.config.routes[self.route].destinations[i].transforms[j]
                 {
                     *pattern = text.to_owned();
                 }
@@ -747,7 +756,7 @@ impl ConfigForm {
             }
             Overflow(i) => {
                 if let Some(o) = OVERFLOW.iter().find(|o| overflow_name(**o) == option) {
-                    self.config.destinations[i].overflow_policy = *o;
+                    self.config.routes[self.route].destinations[i].overflow_policy = *o;
                 }
             }
             LogLevel => self.config.general.log_level = option.to_owned(),
@@ -761,14 +770,14 @@ impl ConfigForm {
                         _ => None,
                     };
                     if let Some(new) = new_transform(option, n_bytes) {
-                        self.config.destinations[i].transforms[j] = new;
+                        self.config.routes[self.route].destinations[i].transforms[j] = new;
                         self.forget_transform_drafts(i);
                     }
                 }
             }
             TransformClock(i, j) => {
                 if let TransformConfig::PrependTimestamp { clock } =
-                    &mut self.config.destinations[i].transforms[j]
+                    &mut self.config.routes[self.route].destinations[i].transforms[j]
                 {
                     if let Some(c) = CLOCKS.iter().find(|c| clock_name(**c) == option) {
                         *clock = *c;
@@ -777,7 +786,7 @@ impl ConfigForm {
             }
             TransformAction(i, j) => {
                 if let TransformConfig::RegexFilter { action, .. } =
-                    &mut self.config.destinations[i].transforms[j]
+                    &mut self.config.routes[self.route].destinations[i].transforms[j]
                 {
                     if let Some(a) = REGEX_ACTIONS.iter().find(|a| action_name(**a) == option) {
                         *action = *a;
@@ -807,9 +816,13 @@ impl ConfigForm {
     }
 
     fn remove_transform(&mut self, i: usize, j: usize) {
-        self.config.destinations[i].transforms.remove(j);
+        self.config.routes[self.route].destinations[i]
+            .transforms
+            .remove(j);
         self.forget_transform_drafts(i);
-        let left = self.config.destinations[i].transforms.len();
+        let left = self.config.routes[self.route].destinations[i]
+            .transforms
+            .len();
         self.focus_on(match left {
             0 => Field::AddTransform(i),
             _ => Field::Transform(i, j.min(left - 1)),
@@ -821,7 +834,7 @@ impl ConfigForm {
         let Field::Transform(i, j) = self.focus else {
             return;
         };
-        let transforms = &mut self.config.destinations[i].transforms;
+        let transforms = &mut self.config.routes[self.route].destinations[i].transforms;
         let to = j.saturating_add_signed(by).min(transforms.len() - 1);
         transforms.swap(j, to);
         self.forget_transform_drafts(i);
@@ -866,7 +879,14 @@ impl ConfigForm {
             let fallback = self
                 .focus
                 .dest()
-                .map(|i| i.min(self.config.destinations.len().saturating_sub(1)))
+                .map(|i| {
+                    i.min(
+                        self.config.routes[self.route]
+                            .destinations
+                            .len()
+                            .saturating_sub(1),
+                    )
+                })
                 .map(Field::Summary)
                 .filter(|f| fields.contains(f))
                 .unwrap_or(fields[0]);
@@ -969,9 +989,11 @@ impl ConfigForm {
             Field::Summary(i) => self.expanded[i] = !self.expanded[i],
             Field::Remove(i) => self.remove_destination(i),
             Field::Add => {
-                self.config.destinations.push(form::default_destination());
+                self.config.routes[self.route]
+                    .destinations
+                    .push(form::default_destination());
                 self.expanded.push(true);
-                let new = self.config.destinations.len() - 1;
+                let new = self.config.routes[self.route].destinations.len() - 1;
                 self.focus_on(Field::Cast(End::Dest(new)));
             }
             Field::RateLimit(dest) => {
@@ -980,8 +1002,9 @@ impl ConfigForm {
                     None => self.saved.rate_limit.clone(),
                     Some(i) => self
                         .saved
-                        .destinations
-                        .get(i)
+                        .routes
+                        .get(self.route)
+                        .and_then(|r| r.destinations.get(i))
                         .and_then(|d| d.rate_limit.clone()),
                 };
                 let rate = self.rate_mut(dest);
@@ -992,7 +1015,7 @@ impl ConfigForm {
                 self.drop_hidden_drafts();
             }
             Field::AddTransform(i) => {
-                let transforms = &mut self.config.destinations[i].transforms;
+                let transforms = &mut self.config.routes[self.route].destinations[i].transforms;
                 transforms.push(TransformConfig::DropSmallerThan { n_bytes: 1 });
                 let new = transforms.len() - 1;
                 self.focus_on(Field::Transform(i, new));
@@ -1015,7 +1038,7 @@ impl ConfigForm {
     }
 
     fn remove_destination(&mut self, i: usize) {
-        self.config.destinations.remove(i);
+        self.config.routes[self.route].destinations.remove(i);
         self.expanded.remove(i);
         // Fields are identified by position, so drafts after the removed
         // destination would end up on the wrong one.
@@ -1393,10 +1416,10 @@ mod tests {
             assert_eq!(f.text(field), text, "{field:?}");
         }
         let c = f.finish().unwrap();
-        assert_eq!(c.source.address, "10.1.2.3:6000");
-        assert_eq!(c.source.name.as_deref(), Some("in \"quoted\""));
-        assert_eq!(c.source.reconnect_delay_ms, Some(250));
-        assert_eq!(c.destinations[0].address, "[::1]:7000");
+        assert_eq!(c.routes[0].source.address, "10.1.2.3:6000");
+        assert_eq!(c.routes[0].source.name.as_deref(), Some("in \"quoted\""));
+        assert_eq!(c.routes[0].source.reconnect_delay_ms, Some(250));
+        assert_eq!(c.routes[0].destinations[0].address, "[::1]:7000");
         assert_eq!(c.general.stats_interval_secs, 5);
         assert_eq!(c.general.channel_capacity, 64);
         assert_eq!(c.general.max_payload_size, 1500);
@@ -1459,7 +1482,7 @@ mod tests {
         let mut f = new_form();
         retype(&mut f, Field::Port(SRC), "6000");
         pick(&mut f, Field::Cast(SRC), "multicast");
-        assert_eq!(f.config.source.address, "224.0.0.1:6000");
+        assert_eq!(f.config.routes[0].source.address, "224.0.0.1:6000");
         let fields = f.focusable();
         assert!(fields.contains(&Field::Interface(SRC)) && fields.contains(&Field::Ttl(SRC)));
         assert!(!fields.contains(&Field::Protocol(SRC)) && !fields.contains(&Field::Mode(SRC)));
@@ -1474,7 +1497,7 @@ mod tests {
         // Going back drops what was typed into fields that are gone.
         pick(&mut f, Field::Cast(SRC), "unicast");
         assert!(f.drafts.is_empty());
-        assert_eq!(f.config.source.address, "0.0.0.0:6000");
+        assert_eq!(f.config.routes[0].source.address, "0.0.0.0:6000");
         f.finish().unwrap();
     }
 
@@ -1483,7 +1506,10 @@ mod tests {
         let mut f = new_form();
         assert!(!f.options(Field::Cast(SRC)).contains(&"broadcast".into()));
         pick(&mut f, Field::Cast(D0), "broadcast");
-        assert_eq!(f.config.destinations[0].cast_mode, CastMode::Broadcast);
+        assert_eq!(
+            f.config.routes[0].destinations[0].cast_mode,
+            CastMode::Broadcast
+        );
         assert!(matches!(f.widget(Field::Host(D0)), Widget::Choice(_)));
     }
 
@@ -1493,7 +1519,7 @@ mod tests {
         f.focus_on(Field::Overflow(0));
         press(&mut f, KeyCode::Right);
         assert_eq!(
-            f.config.destinations[0].overflow_policy,
+            f.config.routes[0].destinations[0].overflow_policy,
             OverflowPolicy::Block
         );
         press(&mut f, KeyCode::Right);
@@ -1504,7 +1530,7 @@ mod tests {
     #[test]
     fn values_missing_from_a_list_are_kept_on_it() {
         let mut config = form::default_config();
-        config.source.address = "203.0.113.9:5000".into();
+        config.routes[0].source.address = "203.0.113.9:5000".into();
         config.general.log_level = "nexthop=debug".into();
         let f = ConfigForm::new(config);
         assert_eq!(f.options(Field::Host(SRC))[0], "203.0.113.9");
@@ -1526,8 +1552,7 @@ mod tests {
         retype(&mut f, Field::Port(End::Dest(2)), "y");
         f.focus_on(Field::Remove(1));
         press(&mut f, KeyCode::Enter);
-        let names: Vec<_> = f
-            .config
+        let names: Vec<_> = f.config.routes[0]
             .destinations
             .iter()
             .map(|d| d.name.clone().unwrap())
@@ -1569,7 +1594,7 @@ mod tests {
         );
         let config = f.finish().unwrap();
         assert_eq!(
-            config.destinations[0].transforms,
+            config.routes[0].destinations[0].transforms,
             [
                 TransformConfig::DropSmallerThan { n_bytes: 16 },
                 TransformConfig::DropLargerThan { n_bytes: 1400 },
@@ -1617,7 +1642,7 @@ mod tests {
             add_transform(&mut f, kind);
         }
         let names = |f: &ConfigForm| {
-            let transforms = &f.config.destinations[0].transforms;
+            let transforms = &f.config.routes[0].destinations[0].transforms;
             transforms.iter().map(transform_name).collect::<Vec<_>>()
         };
         for _ in 0..3 {
@@ -1652,7 +1677,10 @@ mod tests {
         retype(&mut f, Field::RateBurst(own), "600");
         let config = f.finish().unwrap();
         assert_eq!(config.rate_limit, None);
-        let rate = config.destinations[0].rate_limit.as_ref().unwrap();
+        let rate = config.routes[0].destinations[0]
+            .rate_limit
+            .as_ref()
+            .unwrap();
         assert_eq!((rate.bytes_per_second, rate.burst_size), (500, 600));
 
         // Off and on again brings back what was saved.
@@ -1673,10 +1701,15 @@ mod tests {
         assert!(!fields.contains(&Field::Interface(SRC)) && !fields.contains(&Field::Ttl(SRC)));
         retype(&mut f, Field::InterfaceIndex(SRC), "3");
         let config = f.finish().unwrap();
-        assert_eq!(config.source.address, "[ff02::1]:5000");
-        assert_eq!(config.source.multicast_interface_index, Some(3));
+        assert_eq!(config.routes[0].source.address, "[ff02::1]:5000");
+        assert_eq!(config.routes[0].source.multicast_interface_index, Some(3));
         retype(&mut f, Field::InterfaceIndex(SRC), "");
-        assert_eq!(f.finish().unwrap().source.multicast_interface_index, None);
+        assert_eq!(
+            f.finish().unwrap().routes[0]
+                .source
+                .multicast_interface_index,
+            None
+        );
     }
 
     #[test]
@@ -1695,11 +1728,12 @@ mod tests {
     fn other_settings_survive_editing() {
         let mut config = form::default_config();
         config.general.health_bind_addr = Some("127.0.0.1".into());
-        config.destinations[0].rate_limit = Some(form::default_rate_limit());
-        config.destinations[0].transforms = vec![crate::config::TransformConfig::ByteSwap16];
+        config.routes[0].destinations[0].rate_limit = Some(form::default_rate_limit());
+        config.routes[0].destinations[0].transforms =
+            vec![crate::config::TransformConfig::ByteSwap16];
         let mut f = ConfigForm::new(config.clone());
         retype(&mut f, Field::Port(D0), "7");
-        config.destinations[0].base.address = "127.0.0.1:7".into();
+        config.routes[0].destinations[0].base.address = "127.0.0.1:7".into();
         let finished = f.finish().unwrap();
         assert_eq!(finished, config);
         let text = crate::config::to_toml_string(&finished);

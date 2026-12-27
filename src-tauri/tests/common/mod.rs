@@ -75,7 +75,7 @@ impl EndpointSpec {
     }
 }
 
-/// One `[[destinations]]` block for [`write_config`].
+/// One `[[routes.destinations]]` block for [`write_config`].
 pub struct DestSpec {
     pub endpoint: EndpointSpec,
     pub overflow_policy: Option<&'static str>, // None → drop_newest default
@@ -146,7 +146,9 @@ log_level = "{}"
 stats_interval_secs = {}
 channel_capacity = 64
 
-[source]
+[[routes]]
+
+[routes.source]
 protocol = "{}"
 mode = "{}"
 address = "{}"
@@ -166,7 +168,7 @@ address = "{}"
 
     for d in &cfg.destinations {
         out.push_str(&format!(
-            "\n[[destinations]]\nprotocol = \"{}\"\nmode = \"{}\"\naddress = \"{}\"\n",
+            "\n[[routes.destinations]]\nprotocol = \"{}\"\nmode = \"{}\"\naddress = \"{}\"\n",
             d.endpoint.protocol, d.endpoint.mode, d.endpoint.address,
         ));
         if let Some(p) = d.overflow_policy {
@@ -181,7 +183,7 @@ address = "{}"
             match t {
                 TransformSpec::DropSmallerThan { n_bytes } => {
                     out.push_str(&format!(
-                        "\n[[destinations.transforms]]\ntype = \"drop_smaller_than\"\nn_bytes = {n_bytes}\n"
+                        "\n[[routes.destinations.transforms]]\ntype = \"drop_smaller_than\"\nn_bytes = {n_bytes}\n"
                     ));
                 }
             }

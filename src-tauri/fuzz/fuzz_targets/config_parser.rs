@@ -20,7 +20,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(s) = std::str::from_utf8(data) else {
         return;
     };
-    match toml::from_str::<RelayConfig>(s) {
+    match RelayConfig::parse(s) {
         Ok(cfg) => {
             // validate() does its own work beyond what serde catches
             // (address parsing, mode/cast compatibility, rate-limit

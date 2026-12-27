@@ -110,14 +110,29 @@ as a service, use `--no-gui`.
 
 ## Configuration file
 
-The file is [TOML](https://toml.io). It has three top-level sections:
+The file is [TOML](https://toml.io). It has a list of inputs, called
+routes, each with its own destinations:
 
 | Section | Required | Description |
 |---------|----------|-------------|
 | `[general]` | yes | Global process settings. |
-| `[source]` | yes | The single inbound endpoint. |
-| `[rate_limit]` | no | Token-bucket rate limiter used as the default for every destination that does not specify its own. Omit the section entirely for unlimited throughput. See [Rate limiting](#rate-limiting) for the precedence rules. |
-| `[[destinations]]` | yes (≥ 1) | One or more outbound endpoints. Repeat the header for each destination. |
+| `[rate_limit]` | no | Token-bucket rate limiter shared by every destination that has no limit of its own or of its input. Omit the section entirely for unlimited throughput. See [Rate limiting](#rate-limiting) for the precedence rules. |
+| `[[routes]]` | yes (≥ 1) | One input with its destinations. Repeat the header for each input. The tables below belong to the `[[routes]]` header above them. |
+| `[routes.source]` | yes | The endpoint this input reads from. |
+| `[routes.rate_limit]` | no | A limit for this input's destinations, used instead of the global one. |
+| `[[routes.destinations]]` | yes (≥ 1) | The endpoints this input is sent to. Repeat the header for each destination. |
+
+### Files from version 0.8 and older
+
+Up to 0.8 a file had a single `[source]` and `[[destinations]]` at the top
+level. Such a file is no longer accepted: `--no-gui` exits with code 1 and a
+message. Open it in the terminal interface to convert it, or edit it by hand:
+
+1. Add a `[[routes]]` line above `[source]`.
+2. Rename `[source]` to `[routes.source]`, `[[destinations]]` to
+   `[[routes.destinations]]`, and `[[destinations.transforms]]` to
+   `[[routes.destinations.transforms]]`.
+3. Leave `[rate_limit]` as it is.
 
 ---
 
@@ -144,12 +159,33 @@ health_bind_addr    = "::"     # optional — omit for dual-stack default
 
 ---
 
-### `[source]`
-
-The single endpoint from which the relay reads data.
+### `[[routes]]`
 
 ```toml
-[source]
+[[routes]]
+enabled = true   # optional
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `enabled` | boolean | `true` | `false` keeps the input in the file without running it. At least one input must be enabled. |
+
+Inputs run independently. If one fails, for example because its port is in
+use, the others carry on, and `/health` and the Monitoring tab name it. It is
+not retried until the relay is restarted. The process exits with code 1 once
+no input is left running.
+
+An input is known by its source's `name`, or by its protocol and address
+without one. Two inputs cannot share a name or an address.
+
+---
+
+### `[routes.source]`
+
+The endpoint from which this input reads data.
+
+```toml
+[routes.source]
 name                      = "ingest"      # optional
 protocol                  = "udp"         # required: tcp | udp
 mode                      = "server"      # required: server | client
@@ -163,7 +199,7 @@ reconnect_delay_ms        = 2000          # optional (client mode only)
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `name` | string | *(address string)* | Human-readable label used in log output and stats reports. Defaults to the `address` value when omitted. |
+| `name` | string | *(address string)* | Human-readable label used in log output and stats reports. Defaults to the `address` value when omitted. Must differ between inputs. |
 | `protocol` | string | *(required)* | Transport protocol. `"tcp"` or `"udp"`. |
 | `mode` | string | *(required)* | `"server"` — bind and accept/receive incoming connections. `"client"` — connect outward to `address` and reconnect on disconnect. |
 | `address` | string | *(required)* | `host:port` to bind (server mode) or connect to (client mode). Use `0.0.0.0` to listen on all interfaces. |
@@ -200,14 +236,14 @@ the config is hot-reloaded without restarting the process.
 
 ---
 
-### `[[destinations]]`
+### `[[routes.destinations]]`
 
-One entry per outbound endpoint. Repeat the `[[destinations]]` header for each one.
+One entry per outbound endpoint. Repeat the `[[routes.destinations]]` header for each one.
 All destination fields are the same as source fields with the addition of
 `overflow_policy`.
 
 ```toml
-[[destinations]]
+[[routes.destinations]]
 name                      = "tcp-backend"
 protocol                  = "tcp"
 mode                      = "client"
@@ -218,7 +254,7 @@ rate_limit                = { bytes_per_second = 1048576, burst_size = 16384 }
 ```
 
 ```toml
-[[destinations]]
+[[routes.destinations]]
 name      = "udp-mirror"
 protocol  = "udp"
 mode      = "server"
@@ -238,7 +274,7 @@ address   = "0.0.0.0:20001"
 | `reconnect_delay_ms` | integer | `2000` | Reconnect pause in milliseconds. Only used in `mode = "client"`. |
 | `overflow_policy` | string | `"drop_newest"` | What to do when this destination's internal queue is full. `"drop_newest"` discards the incoming packet and keeps the source running. `"block"` applies back-pressure all the way to the source until the queue drains. Each destination has an independent policy and queue. |
 | `rate_limit` | inline table | *(inherit global)* | Per-destination token-bucket cap on this destination's egress (`bytes_per_second` + `burst_size`, same shape as the top-level `[rate_limit]`). When omitted, the destination shares the global `[rate_limit]` bucket (if any). See [Rate limiting](#rate-limiting). |
-| `transforms` | array of tables | *(none)* | Ordered list of per-destination payload transforms. Each entry is a `[[destinations.transforms]]` table with a `type` discriminator and transform-specific fields. See [Transforms](#transforms). |
+| `transforms` | array of tables | *(none)* | Ordered list of per-destination payload transforms. Each entry is a `[[routes.destinations.transforms]]` table with a `type` discriminator and transform-specific fields. See [Transforms](#transforms). |
 
 #### Protocol / mode combinations
 
@@ -269,19 +305,19 @@ below are recorded in
 [ADR 0002](docs/adr/0002-transform-pipeline.md).
 
 ```toml
-[[destinations]]
+[[routes.destinations]]
 protocol = "udp"
 mode     = "client"
 address  = "127.0.0.1:5001"
 
-[[destinations.transforms]]
+[[routes.destinations.transforms]]
 type    = "drop_smaller_than"
 n_bytes = 16
 ```
 
 Order in the TOML is order in the pipeline. The list is rebuilt
 whenever this destination's transform list changes across a hot-reload —
-see the row for `[[destinations.transforms]]` in the
+see the row for `[[routes.destinations.transforms]]` in the
 [Hot reload](#hot-reload) matrix.
 
 ### `drop_smaller_than`
@@ -294,7 +330,7 @@ Drops payloads strictly smaller than `n_bytes`. Payloads of exactly
 | `n_bytes` | integer ≥ 0 | yes | Minimum payload size in bytes. |
 
 ```toml
-[[destinations.transforms]]
+[[routes.destinations.transforms]]
 type    = "drop_smaller_than"
 n_bytes = 16
 ```
@@ -314,7 +350,7 @@ PCAP-style oversized frames.
 | `n_bytes` | integer ≥ 0 | yes | Maximum payload size in bytes. |
 
 ```toml
-[[destinations.transforms]]
+[[routes.destinations.transforms]]
 type    = "drop_larger_than"
 n_bytes = 1500
 ```
@@ -334,10 +370,10 @@ for bridging endian-incompatible producers and consumers.
 Neither transform takes any parameters:
 
 ```toml
-[[destinations.transforms]]
+[[routes.destinations.transforms]]
 type = "byte_swap_16"
 
-[[destinations.transforms]]
+[[routes.destinations.transforms]]
 type = "byte_swap_32"
 ```
 
@@ -359,7 +395,7 @@ result is `[timestamp][original payload]`.
 | `clock` | string | yes | `"epoch_ns"` or `"monotonic_ns"`. |
 
 ```toml
-[[destinations.transforms]]
+[[routes.destinations.transforms]]
 type  = "prepend_timestamp"
 clock = "epoch_ns"
 ```
@@ -394,7 +430,7 @@ matching itself is allocation-free.
 | `action` | string | yes | `"drop_match"` to drop matching payloads, or `"drop_non_match"` to drop everything else. |
 
 ```toml
-[[destinations.transforms]]
+[[routes.destinations.transforms]]
 type    = "regex_filter"
 pattern = "^heartbeat:"
 action  = "drop_match"
@@ -418,18 +454,20 @@ Drops count against `dropped_validation`.
 
 Each destination resolves its effective limiter on every write:
 
-1. If the destination has its own `rate_limit` (per-`[[destinations]]` inline
+1. If the destination has its own `rate_limit` (per-`[[routes.destinations]]` inline
    table), it acquires tokens from that **private** bucket. Nothing else
    shares it.
-2. Otherwise, if the top-level `[rate_limit]` section is set, the
+2. Otherwise, if its input has a `[routes.rate_limit]`, it acquires from
+   that bucket, shared with the input's other destinations without a limit.
+3. Otherwise, if the top-level `[rate_limit]` section is set, the
    destination acquires from that **shared global** bucket. All destinations
-   that fall back to global share the same token budget.
-3. Otherwise, writes are unlimited.
+   that fall back to global share the same token budget, across inputs.
+4. Otherwise, writes are unlimited.
 
-**Precedence is per-dest > global.** A destination with its own `rate_limit`
-ignores the global section entirely.
+**Precedence is destination > input > global.** Only the first one that is
+set applies; a destination with its own `rate_limit` ignores the others.
 
-Both bucket types live in the destination's write path, not the source:
+All of them live in the destination's write path, not the source:
 acquiring tokens gates the *outgoing* write to that destination only, so a
 slow consumer is throttled in isolation without back-pressuring the source
 or the other destinations. When a destination's bucket is drained, packets
@@ -460,16 +498,17 @@ else logs a targeted warning naming what needs a restart.
 | Field | Effect timing |
 |-------|----------------|
 | `[rate_limit]` (whole section, including removal) | Applied on the next packet at every destination that falls back to the global bucket. |
-| `[[destinations]]` `rate_limit` | New private bucket installed; takes effect on the destination's next write. Removing the per-dest entry reverts that destination to the global bucket. |
+| `[routes.rate_limit]` (whole section, including removal) | Applied on the next packet at every destination of this input without a limit of its own. |
+| `[[routes.destinations]]` `rate_limit` | New private bucket installed; takes effect on the destination's next write. Removing the per-dest entry reverts that destination to its input's bucket, or the global one. |
 | `general.log_level` | Filter is swapped on the underlying `tracing` subscriber; new lines respect the new level immediately. |
 | `general.stats_interval_secs` | Each reporter re-reads the value on its next tick. A change applied mid-tick takes effect on the following cycle. |
-| `[[destinations]]` `overflow_policy` | Read by the source fan-out per packet, so the next packet observes the new policy. |
-| `[[destinations]]` `reconnect_delay_ms` | Read by the destination task on each reconnect attempt; takes effect on the next reconnect, not mid-sleep. |
-| Adding a `[[destinations]]` entry | New destination task spawns and joins the fan-out atomically; existing destinations keep running. |
-| Removing a `[[destinations]]` entry | Source stops fanning out to it immediately; the destination task receives a per-task shutdown and drains in-flight messages (up to 5 s). Other destinations are unaffected. |
-| Changing a `[[destinations]]` identity field (`protocol`, `mode`, `address`, `cast_mode`, `multicast_*`) | Treated as a remove of the old destination plus an add of the new one. |
-| `[[destinations.transforms]]` (whole list, in any order) | Pipelines are built once at spawn and cannot be mutated in place. A transform-list change is treated as an identity change: the destination is removed and respawned with the new pipeline. In-flight payloads queued at the destination are dropped during the swap. |
-| `[[destinations]]` `name` | Cosmetic only; new log lines use the new name on next emission. |
+| `[[routes.destinations]]` `overflow_policy` | Read by the source fan-out per packet, so the next packet observes the new policy. |
+| `[[routes.destinations]]` `reconnect_delay_ms` | Read by the destination task on each reconnect attempt; takes effect on the next reconnect, not mid-sleep. |
+| Adding a `[[routes.destinations]]` entry | New destination task spawns and joins the fan-out atomically; existing destinations keep running. |
+| Removing a `[[routes.destinations]]` entry | Source stops fanning out to it immediately; the destination task receives a per-task shutdown and drains in-flight messages (up to 5 s). Other destinations are unaffected. |
+| Changing a `[[routes.destinations]]` identity field (`protocol`, `mode`, `address`, `cast_mode`, `multicast_*`) | Treated as a remove of the old destination plus an add of the new one. |
+| `[[routes.destinations.transforms]]` (whole list, in any order) | Pipelines are built once at spawn and cannot be mutated in place. A transform-list change is treated as an identity change: the destination is removed and respawned with the new pipeline. In-flight payloads queued at the destination are dropped during the swap. |
+| `[[routes.destinations]]` `name` | Cosmetic only; new log lines use the new name on next emission. |
 
 Identity for matching across reloads is `(protocol, mode, address, cast_mode, multicast_interface, multicast_interface_index, transforms)`. Two entries with the same identity are matched and updated in place; otherwise the old is removed and the new is added.
 
@@ -477,7 +516,7 @@ Identity for matching across reloads is `(protocol, mode, address, cast_mode, mu
 
 | Field | Why |
 |-------|-----|
-| `[source]` (any field) | Would force-drop in-flight source connections and re-bind the listening socket. |
+| `[routes.source]` (any field), `enabled`, adding or removing `[[routes]]` | Would force-drop in-flight source connections and re-bind the listening socket. |
 | `general.channel_capacity` | Baked into the bounded `mpsc::channel` at construction; would need to recreate every per-destination queue and drain in-flight messages. |
 | `general.max_payload_size` | Used by source read loops to size buffers and validate payloads — a mid-flight change would skew accounting. |
 | `general.health_port` and `general.health_bind_addr` | Bound once at startup; changing either means listening on a different address, which restart handles cleanly. |
@@ -490,9 +529,9 @@ When `general.health_port` is set, a minimal HTTP server starts on the configure
 
 | Path | Method | Response |
 |------|--------|----------|
-| `/health` | `GET` | `200 OK` — `{"status":"ok"}`. Always succeeds while the process is alive. |
-| `/stats` | `GET` | `200 OK` — JSON array of counter snapshots, one object per endpoint (source first, then each destination in config order). |
-| `/metrics` | `GET` | `200 OK` — Prometheus text-exposition format (`text/plain; version=0.0.4`). Same counters as `/stats`, labeled by endpoint. |
+| `/health` | `GET` | `200 OK` — `{"status":"ok"}`, or `{"status":"degraded","failed":["ingest"]}` naming the inputs that failed. Always `200` while the process is alive, so that a container manager does not restart the inputs that still work. |
+| `/stats` | `GET` | `200 OK` — JSON array of counter snapshots, one object per endpoint: for each enabled input in config order, its source and then its destinations. |
+| `/metrics` | `GET` | `200 OK` — Prometheus text-exposition format (`text/plain; version=0.0.4`). Same counters as `/stats`, labeled by endpoint and route. |
 
 ### `/stats` response shape
 
@@ -500,6 +539,7 @@ When `general.health_port` is set, a minimal HTTP server starts on the configure
 [
   {
     "label":               "source(ingest)",
+    "route":               "ingest",
     "local_addr":          "0.0.0.0:10000",
     "peer_addr":           "",
     "uptime_s":            120,
@@ -517,6 +557,7 @@ When `general.health_port` is set, a minimal HTTP server starts on the configure
   },
   {
     "label":               "dest(tcp-backend)",
+    "route":               "ingest",
     "local_addr":          "",
     "peer_addr":           "10.0.0.1:20000",
     "uptime_s":            120,
@@ -535,7 +576,7 @@ When `general.health_port` is set, a minimal HTTP server starts on the configure
 ]
 ```
 
-All counter fields are unsigned 64-bit integers. `tx_bytes` on a destination counts
+`route` is the input the endpoint belongs to. All counter fields are unsigned 64-bit integers. `tx_bytes` on a destination counts
 bytes successfully written; `rx_bytes` on the source counts bytes read from the wire.
 
 The four `dropped_*` sub-counters partition `dropped` by cause and always sum to
@@ -545,14 +586,15 @@ The four `dropped_*` sub-counters partition `dropped` by cause and always sum to
 |-------------|----------------|
 | `dropped_overflow` | The destination's internal queue was full when a packet arrived. |
 | `dropped_oversize` | A read exceeded `general.max_payload_size`. |
-| `dropped_validation` | A `[[destinations.transforms]]` stage returned `Drop` (see [Transforms](#transforms)). |
+| `dropped_validation` | A `[[routes.destinations.transforms]]` stage returned `Drop` (see [Transforms](#transforms)). |
 | `dropped_write_error` | The destination's socket write failed (peer reset, etc.). |
 
 ### `/metrics` response shape
 
 Standard Prometheus [text-exposition](https://github.com/prometheus/docs/blob/main/content/docs/instrumenting/exposition_formats.md)
-format. Every metric carries a single `endpoint` label whose value is the
-display name used in the logs (e.g. `source(ingest)`, `dest(tcp-backend)`).
+format. Every metric carries two labels: `endpoint`, the display name used in the logs
+(e.g. `source(ingest)`, `dest(tcp-backend)`), and `route`, the input it belongs
+to.
 
 | Metric | Type | Notes |
 |--------|------|-------|
@@ -593,18 +635,20 @@ channel_capacity    = 2048
 max_payload_size    = 65535
 health_port         = 9090       # expose /health and /stats on port 9090
 
-[source]
+[rate_limit]
+bytes_per_second = 10485760      # 10 MB/s
+burst_size       = 262144        # 256 KB burst
+
+[[routes]]
+
+[routes.source]
 name     = "ingest"
 protocol = "udp"
 mode     = "server"
 address  = "0.0.0.0:10000"
 
-[rate_limit]
-bytes_per_second = 10485760      # 10 MB/s
-burst_size       = 262144        # 256 KB burst
-
 # Fan out to a persistent TCP backend (relay connects out, reconnects on drop).
-[[destinations]]
+[[routes.destinations]]
 name               = "tcp-backend"
 protocol           = "tcp"
 mode               = "client"
@@ -613,7 +657,7 @@ reconnect_delay_ms = 3000
 overflow_policy    = "block"     # back-pressure source rather than drop
 
 # Also mirror to a local UDP port (any peer that sends a probe packet is registered).
-[[destinations]]
+[[routes.destinations]]
 name             = "udp-mirror"
 protocol         = "udp"
 mode             = "server"
@@ -621,7 +665,7 @@ address          = "0.0.0.0:20001"
 overflow_policy  = "drop_newest"
 
 # Forward to a multicast group for LAN distribution.
-[[destinations]]
+[[routes.destinations]]
 name                = "multicast-group"
 protocol            = "udp"
 mode                = "client"
@@ -632,7 +676,7 @@ multicast_ttl       = 4
 overflow_policy     = "drop_newest"
 
 # Forward to an IPv6 multicast group.
-[[destinations]]
+[[routes.destinations]]
 name                      = "multicast-ipv6"
 protocol                  = "udp"
 mode                      = "client"
@@ -641,4 +685,22 @@ cast_mode                 = "multicast"
 multicast_interface_index = 2             # OS interface index (e.g. from `ip link`)
 multicast_ttl             = 4
 overflow_policy           = "drop_newest"
+
+# A second input, with its own destination and limit.
+[[routes]]
+
+[routes.source]
+name     = "telemetry"
+protocol = "tcp"
+mode     = "server"
+address  = "0.0.0.0:10001"
+
+[routes.rate_limit]
+bytes_per_second = 1048576
+
+[[routes.destinations]]
+name     = "collector"
+protocol = "udp"
+mode     = "client"
+address  = "10.0.0.2:20000"
 ```

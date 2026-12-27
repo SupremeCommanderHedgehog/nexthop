@@ -111,14 +111,43 @@ GUI, whose path is shown at the top of the screen:
 | macOS | `~/Library/Application Support/me.krypte.nexthop/nexthop.toml` |
 | Windows | `%APPDATA%\me.krypte.nexthop\nexthop.toml` |
 
+Keys that work on every tab:
+
 | Key | Action |
 |-----|--------|
-| `s` | Start or stop the relay. |
-| `+` / `-` | Refresh the statistics less or more often (0.1 s – 60 s). |
-| Arrows, `PgUp` / `PgDn`, mouse wheel | Scroll. |
-| `l` | Switch the log between a panel, full screen and hidden. |
+| `F1` `F2` `F3`, `Ctrl-N` / `Ctrl-P` | Show a tab; next or previous tab. |
+| `Ctrl-R` or `F5` | Start or stop the relay. |
+| `Ctrl-S` | Save the configuration (or the preferences, on that tab). |
 | `Esc` | Dismiss the status message. |
-| `q`, `Ctrl-C` | Quit. Asks first if the relay is running, then stops it. |
+| `Ctrl-Q`, `Ctrl-C` | Quit. Asks first if the relay is running or there are unsaved changes. |
+
+Tabs, fields and buttons can also be clicked, and the mouse wheel scrolls.
+
+**Configuration** is a form for the config file. Only fields that apply are shown, and
+invalid values are marked as you type.
+
+| Key | Action |
+|-----|--------|
+| `↑` / `↓`, `Tab` | Move between fields. Typing replaces the field's text; press `←`, `→`, `Home` or `End` first to edit it. |
+| `←` / `→` | Change a choice. |
+| `Enter`, `Space` | Open a pick list, press a button, or show and hide a destination's fields. |
+| `Delete` | On a destination's summary line, remove it. |
+
+Starting the relay saves changes first, as in the GUI, and saving needs the relay to be
+stopped. Saving rewrites the file without its comments, so the form asks first if there
+are any.
+
+**Monitoring** shows the live statistics and the log.
+
+| Key | Action |
+|-----|--------|
+| `+` / `-` | Refresh the statistics less or more often (0.1 s – 60 s). |
+| Arrows, `PgUp` / `PgDn` | Scroll. |
+| `l` | Switch the log between a panel, full screen and hidden. |
+| `s`, `q` | Start or stop the relay; quit. |
+
+**Preferences** switches between the dark and light theme, stored in the same
+`preferences.toml` as the GUI's.
 
 It needs an interactive terminal, and exits with code 2 without one. To run the relay
 as a service, use `--no-gui`.

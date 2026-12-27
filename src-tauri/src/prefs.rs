@@ -27,7 +27,6 @@ impl Prefs {
         }
     }
 
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn save(&self, path: &str) -> Result<(), String> {
         let s = toml::to_string_pretty(self).map_err(|e| format!("serialize: {e}"))?;
         std::fs::write(path, s).map_err(|e| format!("write: {e}"))

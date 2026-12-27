@@ -15,6 +15,8 @@ pub struct Theme {
     pub bad: Style,
     /// The focused or active item.
     pub selected: Style,
+    /// A text field with the cursor in it.
+    pub editing: Style,
 }
 
 impl Theme {
@@ -34,6 +36,7 @@ impl Theme {
             warn: base.fg(warn),
             bad: base.fg(bad),
             selected: Style::new().bg(accent).fg(bg).add_modifier(Modifier::BOLD),
+            editing: base.fg(accent).add_modifier(Modifier::UNDERLINED),
         }
     }
 }

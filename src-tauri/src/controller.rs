@@ -104,6 +104,21 @@ impl RelayController {
         RelayConfig::from_file(path).map_err(|e| e.to_string())
     }
 
+    /// What saving would destroy in the current file, if anything:
+    /// comments, or contents that could not be read as a config.
+    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+    pub fn loss_on_save(&self) -> Option<&'static str> {
+        if !self.config_path.exists() {
+            None
+        } else if self.load_config().is_err() {
+            Some("The current config file is not valid and will be replaced.")
+        } else {
+            std::fs::read_to_string(&self.config_path)
+                .is_ok_and(|text| form::has_comments(&text))
+                .then_some("The comments in the config file will be lost.")
+        }
+    }
+
     /// Validate `config` and write it to the config file.
     pub fn save_config(&self, config: &RelayConfig) -> Result<(), String> {
         config.validate().map_err(|e| e.to_string())?;

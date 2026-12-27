@@ -29,7 +29,7 @@ socket2            = { version = "0.6", features = ["all"] }
 thiserror          = "2"
 # No `color` / `suggestions`: they only affect help and error styling.
 clap               = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
-if-addrs           = { version = "0.15", optional = true }  # address lists in the GUI
+if-addrs           = { version = "0.15", optional = true }  # address lists in the GUI and TUI
 ratatui            = { version = "0.30", default-features = false, features = ["crossterm"], optional = true }
 arc-swap           = "1"
 regex              = "1"
@@ -56,4 +56,4 @@ default         = ["custom-protocol", "tui"]
 gui             = ["dep:tauri", "dep:tauri-build", "dep:if-addrs"]
 custom-protocol = ["gui", "tauri/custom-protocol"]
 # The terminal interface (`--tui`). Independent of `gui`.
-tui             = ["dep:ratatui"]
+tui             = ["dep:ratatui", "dep:if-addrs"]

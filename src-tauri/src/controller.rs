@@ -8,7 +8,7 @@
 
 use crate::config::{self, RelayConfig};
 use crate::form;
-use crate::relay::{LiveStats, Relay};
+use crate::relay::{noop_log_setter, LiveStats, LogLevelSetter, Relay};
 use crate::stats::StatsSnapshot;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -42,6 +42,7 @@ fn lock(slot: &RunSlot) -> MutexGuard<'_, Option<Run>> {
 pub struct RelayController {
     run: RunSlot,
     config_path: PathBuf,
+    log_setter: LogLevelSetter,
 }
 
 /// Clears a run's entry and reports its end when its task finishes: on a
@@ -77,7 +78,21 @@ impl RelayController {
         Self {
             run: Arc::new(Mutex::new(None)),
             config_path,
+            log_setter: noop_log_setter(),
         }
+    }
+
+    /// Apply each run's configured log level, and later changes to it,
+    /// through `setter`.
+    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+    pub fn with_log_setter(mut self, setter: LogLevelSetter) -> Self {
+        self.log_setter = setter;
+        self
+    }
+
+    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+    pub fn config_path(&self) -> &std::path::Path {
+        &self.config_path
     }
 
     /// Load the config file, or the defaults when it does not exist yet.
@@ -96,6 +111,8 @@ impl RelayController {
     }
 
     /// Validate and save `config`, then run a relay with it on `runtime`.
+    /// A file that already holds this config is left as it is, so starting
+    /// alone does not discard comments.
     ///
     /// `on_exit` is called once when the run ends, with `None` after a
     /// requested stop or a message when the relay ended on its own.
@@ -112,9 +129,17 @@ impl RelayController {
         if run.is_some() {
             return Err("relay is already running".into());
         }
-        self.save_config(&config)?;
+        let on_disk = self.config_path.exists().then(|| self.load_config());
+        if !matches!(on_disk, Some(Ok(ref saved)) if *saved == config) {
+            self.save_config(&config)?;
+        }
 
-        let relay = Relay::new(config, self.config_path.to_string_lossy().into_owned());
+        (self.log_setter)(&config.general.log_level);
+        let relay = Relay::with_log_setter(
+            config,
+            self.config_path.to_string_lossy().into_owned(),
+            Arc::clone(&self.log_setter),
+        );
         let new_run = Run {
             id: run_id.clone(),
             shutdown_tx: relay.shutdown_sender(),
@@ -147,6 +172,7 @@ impl RelayController {
     }
 
     /// Id of the current run, or `None` when stopped.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn run_id(&self) -> Option<String> {
         lock(&self.run).as_ref().map(|r| r.id.clone())
     }
@@ -272,6 +298,18 @@ mod tests {
         });
         assert!(task.await.is_err());
         assert!(exit_of(exited).await.unwrap().contains("crashed"));
+    }
+
+    #[tokio::test]
+    async fn starting_an_unchanged_config_leaves_the_file_alone() {
+        let f = Fixture::new("untouched");
+        let cfg = loopback_config();
+        let text = format!("# my notes\n{}", config::to_toml_string(&cfg));
+        std::fs::write(&f.0.config_path, &text).unwrap();
+        f.0.start(&Handle::current(), cfg, "a".into(), |_| {})
+            .unwrap();
+        f.0.stop();
+        assert_eq!(std::fs::read_to_string(&f.0.config_path).unwrap(), text);
     }
 
     #[test]

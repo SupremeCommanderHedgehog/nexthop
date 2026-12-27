@@ -88,6 +88,17 @@ nexthop --config nexthop.toml
 Opens the desktop window. The **Configuration** tab loads the config file and lets
 you start/stop the relay. The **Monitoring** tab shows live per-endpoint statistics.
 
+### Terminal interface (preview)
+
+```sh
+nexthop --tui
+```
+
+Starts and stops the relay and shows live statistics and logs in the terminal.
+It is being built up to replace the desktop GUI
+([#242](https://github.com/SupremeCommanderHedgehog/nexthop/issues/242)); see
+[MANUAL.md](MANUAL.md#terminal-interface) for the keys.
+
 ### Headless mode
 
 ```sh
@@ -106,6 +117,7 @@ The relay starts immediately and logs to stdout. Ctrl-C triggers a graceful shut
 | `--config <FILE>` | `-c` | `nexthop.toml` | Path to the TOML config file |
 | `--log-format <FORMAT>` | — | `text` | `text` or `json` |
 | `--no-gui` | — | *(GUI on)* | Run headless without opening a window |
+| `--tui` | — | *(GUI on)* | Run the terminal interface instead of the GUI |
 | `--help` | `-h` | — | Print help |
 | `--version` | `-V` | — | Print version |
 

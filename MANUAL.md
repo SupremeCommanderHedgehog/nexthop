@@ -21,6 +21,7 @@ nexthop [OPTIONS]
 | `--config <FILE>` | `-c` | `nexthop.toml` | Path to the TOML configuration file. |
 | `--log-format <FORMAT>` | — | `text` | Log output format. `text` emits human-readable lines; `json` emits newline-delimited JSON suitable for Loki, Datadog, and similar aggregators. |
 | `--no-gui` | — | *(GUI enabled)* | Disable the graphical interface and run in headless / command-line mode. |
+| `--tui` | — | *(GUI enabled)* | Run the [terminal interface](#terminal-interface) instead of the GUI. Cannot be combined with `--no-gui`. |
 | `--help` | `-h` | — | Print help and exit. |
 | `--version` | `-V` | — | Print version and exit. |
 
@@ -95,6 +96,32 @@ persist the choice across restarts.
 
 Preferences are stored in **`preferences.toml`** in the same directory as the config
 file. The file is created automatically on first save.
+
+---
+
+## Terminal interface
+
+`nexthop --tui` runs an interactive interface in the terminal. It is a preview that
+will replace the desktop GUI. Without `--config` it uses the same config file as the
+GUI, whose path is shown at the top of the screen:
+
+| OS | Default config file |
+|----|---------------------|
+| Linux | `~/.local/share/me.krypte.nexthop/nexthop.toml` (or under `$XDG_DATA_HOME`) |
+| macOS | `~/Library/Application Support/me.krypte.nexthop/nexthop.toml` |
+| Windows | `%APPDATA%\me.krypte.nexthop\nexthop.toml` |
+
+| Key | Action |
+|-----|--------|
+| `s` | Start or stop the relay. |
+| `+` / `-` | Refresh the statistics less or more often (0.1 s – 60 s). |
+| Arrows, `PgUp` / `PgDn`, mouse wheel | Scroll. |
+| `l` | Switch the log between a panel, full screen and hidden. |
+| `Esc` | Dismiss the status message. |
+| `q`, `Ctrl-C` | Quit. Asks first if the relay is running, then stops it. |
+
+It needs an interactive terminal, and exits with code 2 without one. To run the relay
+as a service, use `--no-gui`.
 
 ---
 

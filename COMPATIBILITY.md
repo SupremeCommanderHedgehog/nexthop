@@ -76,6 +76,7 @@ The headless binary's command line is part of the contract:
 - `--config / -c <FILE>` (default: `nexthop.toml`).
 - `--log-format <text|json>` (default: `text`).
 - `--no-gui`.
+- `--tui`.
 - `--help / -h`.
 - `--version / -V`.
 
@@ -126,7 +127,7 @@ The headless binary's documented exit codes are part of the contract:
 |------|---------|
 | `0`  | Relay started, ran, and shut down cleanly (via SIGINT, SIGTERM, or end-of-stream from a TCP-client source). |
 | `1`  | Fatal error before or during relay startup — config failed to load or validate, source bind failed, or the relay terminated with an unrecoverable runtime error. The error is logged before exit. |
-| `2`  | GUI mode requested (no `--no-gui`) but the binary was built without the `gui` feature. A fatal message is printed to stderr. |
+| `2`  | GUI mode requested (no `--no-gui`) but the binary was built without the `gui` feature. A fatal message is printed to stderr. Also: `--tui` was used without an interactive terminal or in a build without the `tui` feature, or the command line was invalid. |
 
 Process supervisors (systemd, k8s, docker) can rely on these codes:
 a `0` exit means "deliberately stopped", anything else means

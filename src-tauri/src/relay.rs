@@ -579,8 +579,9 @@ async fn drive_all<F: Future>(futures: Vec<F>) {
 /// log a warning.
 pub type LogLevelSetter = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
-fn noop_log_setter() -> LogLevelSetter {
+/// For callers whose log subscriber has a fixed level.
+#[cfg_attr(not(any(feature = "gui", feature = "tui")), allow(dead_code))]
+pub fn noop_log_setter() -> LogLevelSetter {
     Arc::new(|_| false)
 }
 
@@ -612,7 +613,7 @@ pub struct Relay {
 }
 
 impl Relay {
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    #[cfg(test)]
     pub fn new(config: RelayConfig, config_path: String) -> Self {
         Self::with_log_setter(config, config_path, noop_log_setter())
     }
@@ -782,7 +783,7 @@ impl Relay {
 /// systemd/Kubernetes/Docker can request a clean shutdown the same way a
 /// terminal user can. On Windows only the cross-platform ctrl_c path
 /// exists.
-async fn wait_for_shutdown_signal() -> &'static str {
+pub async fn wait_for_shutdown_signal() -> &'static str {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};

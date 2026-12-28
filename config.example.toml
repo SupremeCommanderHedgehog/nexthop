@@ -8,7 +8,7 @@ max_payload_size    = 65535       # bytes; larger UDP datagrams are dropped
 
 [rate_limit]                      # shared by destinations without a limit of their own or of their input
 bytes_per_second = 10485760       # 10 MB/s  (omit section for unlimited)
-burst_size       = 131072         # bytes; keep it at or above the largest payload
+burst_size       = 131072         # bytes that may be sent at once, above the rate
 
 # ── One or more inputs, each with its own destinations ──────────────
 

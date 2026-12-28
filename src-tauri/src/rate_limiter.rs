@@ -14,7 +14,7 @@ use tokio::time::{Duration, Instant};
 /// timestamp as nanoseconds from epoch) updated via CAS loops, eliminating
 /// mutex contention across concurrent source connections.
 pub struct RateLimiter {
-    tokens: AtomicU64,  // f64::to_bits() of current token count (bytes)
+    tokens: AtomicU64, // f64::to_bits() of current token count (bytes); negative while in debt
     last_ns: AtomicU64, // nanoseconds since `epoch`
     max_tokens: f64,
     rate: f64, // bytes per second
@@ -36,8 +36,13 @@ impl RateLimiter {
     }
 
     /// Waits until `n` bytes worth of tokens are available, then consumes them.
+    ///
+    /// The bucket never holds more than the burst, so a larger `n` waits for
+    /// a full bucket and leaves it in debt. Later calls wait until that is
+    /// paid back, which keeps the average rate.
     pub async fn acquire(&self, n: u64) {
         let needed = n as f64;
+        let required = needed.min(self.max_tokens);
         loop {
             let now = Instant::now();
             let now_ns = now.duration_since(self.epoch).as_nanos() as u64;
@@ -48,7 +53,7 @@ impl RateLimiter {
             let current = f64::from_bits(old_bits);
             let refilled = (current + elapsed * self.rate).min(self.max_tokens);
 
-            if refilled >= needed {
+            if refilled >= required {
                 let new_bits = (refilled - needed).to_bits();
                 if self
                     .tokens
@@ -65,7 +70,7 @@ impl RateLimiter {
                 continue;
             }
 
-            let wait = Duration::from_secs_f64((needed - refilled) / self.rate);
+            let wait = Duration::from_secs_f64((required - refilled) / self.rate);
             tokio::time::sleep(wait).await;
         }
     }
@@ -91,6 +96,23 @@ mod tests {
         // Next 100 bytes must wait ~10 ms at 10 000 B/s
         rl.acquire(100).await;
         assert!(start.elapsed() >= Duration::from_millis(5));
+    }
+
+    #[tokio::test]
+    async fn payload_larger_than_the_burst_passes_and_is_paid_back() {
+        for burst in [100, 0] {
+            let rl = RateLimiter::new(10_000, burst);
+            let start = Instant::now();
+            let acquires = async {
+                rl.acquire(1_100).await; // leaves a debt of at least 1000 bytes
+                rl.acquire(1).await; // has to wait about 100 ms for it
+            };
+            tokio::time::timeout(Duration::from_secs(5), acquires)
+                .await
+                .expect("the limiter must not block for good");
+            let elapsed = start.elapsed();
+            assert!(elapsed >= Duration::from_millis(95), "{burst}: {elapsed:?}");
+        }
     }
 
     #[tokio::test]

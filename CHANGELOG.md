@@ -12,8 +12,7 @@ While `nexthop` is pre-1.0, **minor** version bumps may include breaking changes
 
 ### Bug Fixes
 
-* **relay:** send payloads larger than burst_size instead of blocking ([71eb02f](https://github.com/SupremeCommanderHedgehog/nexthop/commit/71eb02f071547064ea48bf3e832c1a063787b971))
-* **relay:** send payloads larger than burst_size instead of blocking ([2126372](https://github.com/SupremeCommanderHedgehog/nexthop/commit/2126372d10fbec30cff7673ad8992b2820f69be7)), refs [#264](https://github.com/SupremeCommanderHedgehog/nexthop/issues/264)
+* **relay:** a payload larger than `burst_size` is now sent, and the limiter then waits until the excess is paid back. Before, it blocked its destination for good, without counting as dropped ([2126372](https://github.com/SupremeCommanderHedgehog/nexthop/commit/2126372d10fbec30cff7673ad8992b2820f69be7)), refs [#264](https://github.com/SupremeCommanderHedgehog/nexthop/issues/264)
 
 ## [0.9.0](https://github.com/SupremeCommanderHedgehog/nexthop/compare/v0.8.0...v0.9.0) (2026-12-27)
 

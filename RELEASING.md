@@ -44,8 +44,7 @@ inferred from commit types (`feat:` → minor, `fix:` → patch,
 
 The required checks do not start by themselves on the release PR: GitHub
 does not run workflows for branches pushed by the Actions bot. A commit
-of yours starts them. Use it to edit the changelog section for readers,
-which also becomes the text of the GitHub release:
+of yours starts them. Use it to edit the changelog section for readers:
 
 ```sh
 gh pr checkout <pr-number>
@@ -53,6 +52,11 @@ gh pr checkout <pr-number>
 git commit -S -am "chore(release): <what the notes now say>"
 git push
 ```
+
+Make the same edit to the section in the PR description. release-please
+takes the text of the GitHub release from there, not from `CHANGELOG.md`.
+Keep the version heading and the lines around the section as they are,
+because release-please parses them.
 
 If there is nothing to edit, use `git commit -S --allow-empty`. The bot's
 own commit is signed by GitHub and satisfies branch protection, so there
@@ -71,13 +75,16 @@ fresh release PR for the next cycle.
 ### 5. Check the release
 
 release-please tags the merge commit as `v<version>`, publishes the
-GitHub release with the CHANGELOG section as its body, and starts
-`release.yml` on the tag. That builds one zip per platform, attests
+GitHub release with the section from the PR description as its body, and
+starts `release.yml` on the tag. That builds one zip per platform, attests
 them, and attaches them with their `SHA256SUMS` and the SBOMs. Check that
 the run succeeded, that all six files are there, and that a downloaded
 zip passes `gh attestation verify <zip> --repo
 SupremeCommanderHedgehog/nexthop`. To repeat the build, run
 `gh workflow run release.yml --ref v<version>`.
+
+If the release text differs from the changelog, save the changelog section
+to a file and run `gh release edit v<version> --notes-file <file>`.
 
 To try the packaging without publishing anything, run the workflow
 on a branch: `gh workflow run release.yml --ref <branch>`.

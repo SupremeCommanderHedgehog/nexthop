@@ -4,6 +4,13 @@
 - **Date:** 2026-05-28
 - **Closes:** [#34](https://github.com/SupremeCommanderHedgehog/nexthop/issues/34)
 
+> **Since then:** the bot's commits turned out to satisfy the signed-commits
+> rule, because GitHub signs them, so they are not amended. The npm and
+> Tauri version files went away with the desktop app
+> ([ADR 0003](0003-terminal-interface-replaces-desktop-gui.md)).
+> [RELEASING.md](../../RELEASING.md) has the current steps. The text below is
+> as decided at the time.
+
 ## Context
 
 Up to 0.3.0 the release flow was entirely manual:

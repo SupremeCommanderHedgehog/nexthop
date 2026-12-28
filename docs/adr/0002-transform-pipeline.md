@@ -4,6 +4,13 @@
 - **Date:** 2026-05-28
 - **Closes:** [#28](https://github.com/SupremeCommanderHedgehog/nexthop/issues/28)
 
+> **Since then:** all the transforms below have shipped. Since 0.9
+> ([ADR 0004](0004-several-inputs.md)) the table is called
+> `[[routes.destinations.transforms]]`. A changed list applies on hot reload,
+> by restarting that destination. See the
+> [manual](../../MANUAL.md#transforms). The text below is as decided at the
+> time.
+
 ## Context
 
 The relay today forwards payloads byte-for-byte from the source to

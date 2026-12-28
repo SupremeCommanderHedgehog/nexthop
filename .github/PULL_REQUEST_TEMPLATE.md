@@ -19,10 +19,10 @@ Closes #
 
 ## Checklist
 
-- [ ] Tests pass locally: `cargo test --workspace`
+- [ ] Tests pass locally: `cargo test --workspace` and `cargo test --no-default-features`
 - [ ] `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean
 - [ ] Commits follow [Conventional Commits](https://www.conventionalcommits.org/) and are **signed** (`git commit -S`)
-- [ ] Docs updated (README / MANUAL / ADRs) if behavior or config changed
+- [ ] Docs updated (README / MANUAL / COMPATIBILITY / `config.example.toml` / ADRs) if behavior or config changed
 - [ ] No secrets, credentials, or environment-specific config committed
 
 ## Notes for reviewers

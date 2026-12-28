@@ -39,7 +39,7 @@ These are triggers, not deadlines.
 ### TOML config (`nexthop.toml`)
 
 Every key documented in `MANUAL.md`'s
-[**Configuration**](MANUAL.md#configuration) section is part of the
+[**Configuration file**](MANUAL.md#configuration-file) section is part of the
 contract:
 
 - The set of accepted keys per table.
@@ -72,10 +72,12 @@ it changes the behavior of an unmodified config.
 
 ### CLI flags
 
-The headless binary's command line is part of the contract:
+The command line is part of the contract:
 
-- `--config / -c <FILE>` (default: `nexthop.toml`).
-- `--log-format <text|json>` (default: `text`).
+- `--config / -c <FILE>` (default with `--no-gui`: `nexthop.toml` in the
+  current folder). Where the terminal interface looks without it is not
+  frozen.
+- `--log-format <text|json>` (default: `text`), with `--no-gui`.
 - `--no-gui`.
 - `--tui`.
 - `--help / -h`.
@@ -120,12 +122,12 @@ The file's location on disk is **not** frozen.
 
 ### Exit codes
 
-The headless binary's documented exit codes are part of the contract:
+The documented exit codes are part of the contract:
 
 | Code | Meaning |
 |------|---------|
-| `0`  | Relay started, ran, and shut down cleanly (via SIGINT, SIGTERM, or end-of-stream from a TCP-client source). |
-| `1`  | Fatal error before or during relay startup — config failed to load or validate, or no input is left running (for example, every source failed to bind). While at least one input runs, a failed one is reported by `/health` instead. The error is logged before exit. |
+| `0`  | Relay started, ran, and shut down cleanly (via SIGINT or SIGTERM, or by quitting the terminal interface). A TCP-client source whose peer closes the connection reconnects; it does not end the process. |
+| `1`  | Fatal error — the config failed to load or validate, or no input is left running, at startup or later (for example, every source failed to bind). While at least one input runs, a failed one is reported by `/health` instead. The error is logged before exit. |
 | `2`  | The terminal interface was requested (no `--no-gui`) without an interactive terminal, or in a build without the `tui` feature; a fatal message is printed to stderr. Also: the command line was invalid. |
 
 Process supervisors (systemd, k8s, docker) can rely on these codes:
@@ -148,7 +150,7 @@ integration mode. There is no semver contract on the internal Rust
 types, modules, traits, or function signatures. They can be renamed
 or reshaped in any release.
 
-If you need a programmatic integration, run the headless binary as a
+If you need a programmatic integration, run `nexthop --no-gui` as a
 subprocess and consume `/stats` or `/metrics`. Those surfaces are
 frozen.
 

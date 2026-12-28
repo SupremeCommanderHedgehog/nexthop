@@ -1,12 +1,14 @@
 [general]
 log_level       = "info"          # trace, debug, info, warn, error
 stats_interval_secs = 30          # how often to log statistics
-channel_capacity    = 1024        # internal broadcast-channel depth
-max_payload_size    = 65535       # bytes; datagrams / reads larger than this are dropped
+channel_capacity    = 1024        # depth of each destination's queue, in payloads
+max_payload_size    = 65535       # bytes; larger UDP datagrams are dropped
+# health_port       = 9090        # serve /health, /stats and /metrics
+# health_bind_addr  = "127.0.0.1" # default: every interface, IPv4 and IPv6
 
-[rate_limit]                      # shared by inputs without a limit of their own
+[rate_limit]                      # shared by destinations without a limit of their own or of their input
 bytes_per_second = 10485760       # 10 MB/s  (omit section for unlimited)
-burst_size       = 131072         # token-bucket burst
+burst_size       = 131072         # bytes; keep it at or above the largest payload
 
 # ── One or more inputs, each with its own destinations ──────────────
 
@@ -17,10 +19,10 @@ burst_size       = 131072         # token-bucket burst
 name     = "ingest"
 protocol = "udp"                  # tcp | udp
 mode     = "server"               # server = listen/bind, client = connect out
-address  = "0.0.0.0:10000"
+address  = "0.0.0.0:10000"        # IP:port, host names are not accepted
 # cast_mode           = "unicast" # unicast | broadcast | multicast  (udp only)
-# multicast_interface = "0.0.0.0" # NIC for multicast joins
-# multicast_ttl       = 2
+# multicast_interface = "0.0.0.0" # IPv4 address of the NIC for multicast joins
+# multicast_interface_index = 0   # the same for IPv6, by interface index
 
 # [routes.rate_limit]             # replaces the shared limit for this input
 # bytes_per_second = 1048576
@@ -33,6 +35,8 @@ address  = "0.0.0.0:10000"
 #mode     = "client"               # relay connects TO this address
 #address  = "127.0.0.1:20000"
 #reconnect_delay_ms = 3000
+#overflow_policy = "block"         # when its queue is full: drop_newest (default) | block
+#rate_limit = { bytes_per_second = 1048576, burst_size = 65536 }  # replaces the shared limits
 
 [[routes.destinations]]
 name     = "udp-mirror"
@@ -64,6 +68,21 @@ address  = "0.0.0.0:20000"
 # protocol = "tcp"
 # mode     = "server"
 # address  = "0.0.0.0:20002"
+
+# Destination with transforms, applied in this order. MANUAL.md lists them all.
+# [[routes.destinations]]
+# name     = "filtered"
+# protocol = "udp"
+# mode     = "client"
+# address  = "127.0.0.1:20004"
+#
+# [[routes.destinations.transforms]]
+# type    = "drop_smaller_than"
+# n_bytes = 16
+#
+# [[routes.destinations.transforms]]
+# type  = "prepend_timestamp"
+# clock = "epoch_ns"
 
 # A second input
 # [[routes]]

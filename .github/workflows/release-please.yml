@@ -5,13 +5,9 @@ name: release-please
 # Merging that PR cuts a tagged release, updates CHANGELOG.md, and
 # bumps the version in `src-tauri/Cargo.toml` and the lockfiles.
 #
-# Trade-off documented in `docs/adr/0001-conventional-commits-and-release-please.md`:
-# the bot-pushed release-please branch is **not** GPG-signed. Branch
-# protection on master requires signed commits, so the release PR
-# needs to be force-pushed (or amended) from a developer machine to
-# add a signed tip commit before it can be merged. The ADR explains
-# the procedure; this workflow only produces the unsigned candidate
-# branch.
+# Branches pushed with GITHUB_TOKEN don't trigger other workflows, so the
+# required checks only run on the release PR once a maintainer pushes a
+# commit to it. RELEASING.md has the steps.
 
 on:
   push:

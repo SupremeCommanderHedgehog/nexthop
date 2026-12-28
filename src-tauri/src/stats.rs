@@ -123,10 +123,7 @@ impl Stats {
         self.dropped_messages.fetch_add(n, Ordering::Relaxed);
     }
 
-    /// Validation failures. Reserved for future content/header checks —
-    /// the `dropped_validation` counter is exposed in /stats and /metrics
-    /// today but no code path increments it yet.
-    #[allow(dead_code)]
+    /// Payloads dropped by a destination's transforms.
     pub fn add_dropped_validation(&self, n: u64) {
         self.dropped_validation.fetch_add(n, Ordering::Relaxed);
         self.dropped_messages.fetch_add(n, Ordering::Relaxed);
@@ -297,7 +294,7 @@ pub fn render_prometheus(snapshots: &[StatsSnapshot]) -> String {
     block_counter(
         &mut out,
         "nexthop_dropped_validation_total",
-        "Packets dropped due to validation failure (reserved).",
+        "Packets dropped by the destination's transforms.",
     );
     for s in snapshots {
         row(

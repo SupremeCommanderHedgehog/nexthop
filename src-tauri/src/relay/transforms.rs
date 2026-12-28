@@ -1,7 +1,7 @@
 //! Per-destination transform pipeline. See ADR 0002.
 //!
 //! Each `DestEntry` owns a `Vec<Arc<dyn Transform>>` built once at spawn
-//! from the destination's `[[destinations.transforms]]` config. The
+//! from the destination's `[[routes.destinations.transforms]]` config. The
 //! destination write loop runs each payload through the pipeline
 //! immediately after `rx.recv()` and before rate-limit acquisition. The
 //! pipeline short-circuits on the first `Drop`, incrementing

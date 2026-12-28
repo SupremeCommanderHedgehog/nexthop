@@ -2,12 +2,9 @@
 
 ## Supported Versions
 
-Only the latest release of `nexthop` receives security updates.
-
-| Version | Supported          |
-| ------- | ------------------ |
-| 0.3.0   | :white_check_mark: |
-| < 0.3.0 | :x:                |
+Only the [latest release](https://github.com/SupremeCommanderHedgehog/nexthop/releases/latest)
+of `nexthop` receives security updates. Fixes are not backported, so
+upgrade to get them.
 
 ## Reporting a Vulnerability
 

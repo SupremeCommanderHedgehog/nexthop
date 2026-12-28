@@ -5,7 +5,7 @@ back-pressure, rate limiting, live config reload, and an interactive terminal in
 
 The CLI, the TOML config schema documented below, the `/health` /
 `/stats` / `/metrics` endpoints, and the process exit codes are all
-contractual surfaces — see [COMPATIBILITY.md](COMPATIBILITY.md) for
+contractual surfaces — see [COMPATIBILITY.md](https://github.com/SupremeCommanderHedgehog/nexthop/blob/master/COMPATIBILITY.md) for
 what counts as a breaking change.
 
 ---
@@ -47,8 +47,8 @@ nexthop --no-gui --log-format json
 nexthop --no-gui -c /etc/relay/production.toml --log-format json
 ```
 
-The log level is controlled by the `general.log_level` config key (or the `RUST_LOG`
-environment variable, which takes precedence).
+The log level is set by the `general.log_level` config key. The `RUST_LOG` environment
+variable is not used.
 
 ---
 
@@ -113,7 +113,7 @@ running, off or failed and why, and the log.
 **Preferences** switches between the dark and light theme. `Ctrl-S` stores the
 choice in `preferences.toml`, next to the config file.
 
-It needs an interactive terminal, and exits with code 2 without one. To run the relay
+The terminal interface needs an interactive terminal, and exits with code 2 without one. To run the relay
 as a service, use `--no-gui`.
 
 ---
@@ -160,10 +160,10 @@ health_bind_addr    = "::"     # optional — omit for dual-stack default
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `log_level` | string | `"info"` | Minimum log level. Accepted values: `"trace"`, `"debug"`, `"info"`, `"warn"`, `"error"`. The `RUST_LOG` environment variable overrides this value. |
+| `log_level` | string | `"info"` | Minimum log level. Accepted values: `"trace"`, `"debug"`, `"info"`, `"warn"`, `"error"`. |
 | `stats_interval_secs` | integer | `30` | How often (in seconds) each endpoint logs a statistics summary. A final summary is also logged on shutdown. |
-| `channel_capacity` | integer | `1024` | Depth of the internal per-destination queue (number of payloads). When the queue is full the destination's `overflow_policy` determines what happens. |
-| `max_payload_size` | integer | `65535` | Maximum single-read payload in bytes. TCP reads and UDP datagrams larger than this are dropped and counted as errors. Must be > 0. |
+| `channel_capacity` | integer | `1024` | Depth of the internal per-destination queue (number of payloads). Must be at least 1. When the queue is full the destination's `overflow_policy` determines what happens. |
+| `max_payload_size` | integer | `65535` | Maximum payload in bytes. Larger UDP datagrams are dropped and counted in `dropped_oversize`. TCP is a byte stream, so nothing is dropped: each read takes at most this many bytes. Must be > 0. |
 | `health_port` | integer | *(disabled)* | TCP port for the built-in HTTP health/stats server. When set, the server listens on both `0.0.0.0` and `::` by default (see `health_bind_addr`). See [Health endpoint](#health-endpoint) below. Omit the key to disable completely. |
 | `health_bind_addr` | string | *(dual-stack)* | Override for the health server's bind interface. When omitted, the server binds **both** `0.0.0.0` (IPv4) and `::` (IPv6) so it is reachable on every interface. Set to a specific IP to restrict — e.g. `"127.0.0.1"` for IPv4 loopback only, `"::1"` for IPv6 loopback only, `"::"` for all-IPv6 only. The IPv6 listener is bound with `IPV6_V6ONLY=true` to avoid v4-mapped behaviour differences across platforms. |
 
@@ -204,7 +204,7 @@ address                   = "0.0.0.0:10000" # required
 cast_mode                 = "unicast"     # optional: unicast | broadcast | multicast
 multicast_interface       = "0.0.0.0"     # optional (multicast IPv4 only)
 multicast_interface_index = 0             # optional (multicast IPv6 only)
-multicast_ttl             = 2             # optional (multicast only)
+multicast_ttl             = 2             # optional (multicast IPv4 only)
 reconnect_delay_ms        = 2000          # optional (client mode only)
 ```
 
@@ -213,11 +213,11 @@ reconnect_delay_ms        = 2000          # optional (client mode only)
 | `name` | string | *(address string)* | Human-readable label used in log output and stats reports. Defaults to the `address` value when omitted. Must differ between inputs. |
 | `protocol` | string | *(required)* | Transport protocol. `"tcp"` or `"udp"`. |
 | `mode` | string | *(required)* | `"server"` — bind and accept/receive incoming connections. `"client"` — connect outward to `address` and reconnect on disconnect. |
-| `address` | string | *(required)* | `host:port` to bind (server mode) or connect to (client mode). Use `0.0.0.0` to listen on all interfaces. |
+| `address` | string | *(required)* | `IP:port` to bind (server mode) or connect to (client mode). Host names are not accepted. Write IPv6 addresses in brackets, e.g. `"[::1]:10000"`. Use `0.0.0.0` to listen on all IPv4 interfaces. |
 | `cast_mode` | string | `"unicast"` | UDP delivery mode. `"unicast"` — standard point-to-point. `"broadcast"` — receive from the subnet broadcast address. `"multicast"` — join a multicast group. Ignored for TCP. |
 | `multicast_interface` | string | `"0.0.0.0"` | IPv4 address of the local NIC to use when joining a multicast group. Ignored unless `cast_mode = "multicast"`. Must be an IP address, not an interface name. |
 | `multicast_interface_index` | integer | `0` | Interface index for IPv6 multicast group membership. Ignored unless `cast_mode = "multicast"` with an IPv6 address. |
-| `multicast_ttl` | integer | `16` | IP TTL for multicast datagrams. Ignored unless `cast_mode = "multicast"`. |
+| `multicast_ttl` | integer | `16` | IP TTL for multicast datagrams. Ignored unless `cast_mode = "multicast"` with an IPv4 address. |
 | `reconnect_delay_ms` | integer | `2000` | Milliseconds to wait before reconnecting after a disconnect or connection failure. Only used in `mode = "client"`. |
 
 ---
@@ -240,7 +240,14 @@ burst_size       = 131072     # optional: default 131072 (128 KB)
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `bytes_per_second` | integer | *(required)* | Sustained throughput cap in bytes per second. Must be > 0. |
-| `burst_size` | integer | `131072` | Maximum burst the bucket allows above the sustained rate (bytes). Traffic in excess blocks until tokens refill. |
+| `burst_size` | integer | `131072` | Maximum burst the bucket allows above the sustained rate (bytes). Traffic in excess waits until tokens refill. Must be at least as large as the largest payload; see the warning below. |
+
+> **Keep `burst_size` at or above the largest payload.** The bucket never holds more
+> than `burst_size` bytes, so a payload larger than that waits forever, and everything
+> behind it in that destination's queue with it. The largest payload is at most
+> `general.max_payload_size`, plus 8 bytes with the `prepend_timestamp` transform. The
+> default burst is large enough for the default payload size. This applies to every
+> rate limit, not only the global one.
 
 The rate limiter uses an atomic compare-and-swap token bucket. It is updated live when
 the config is hot-reloaded without restarting the process.
@@ -250,8 +257,8 @@ the config is hot-reloaded without restarting the process.
 ### `[[routes.destinations]]`
 
 One entry per outbound endpoint. Repeat the `[[routes.destinations]]` header for each one.
-All destination fields are the same as source fields with the addition of
-`overflow_policy`.
+Destinations take the same fields as sources, plus `overflow_policy`, `rate_limit` and
+`transforms`.
 
 ```toml
 [[routes.destinations]]
@@ -261,7 +268,7 @@ mode                      = "client"
 address                   = "127.0.0.1:20000"
 reconnect_delay_ms        = 3000
 overflow_policy           = "drop_newest"
-rate_limit                = { bytes_per_second = 1048576, burst_size = 16384 }
+rate_limit                = { bytes_per_second = 1048576, burst_size = 65536 }
 ```
 
 ```toml
@@ -277,14 +284,14 @@ address   = "0.0.0.0:20001"
 | `name` | string | *(address string)* | Label used in logs and stats. |
 | `protocol` | string | *(required)* | `"tcp"` or `"udp"`. |
 | `mode` | string | *(required)* | `"client"` — relay connects outward to `address` and reconnects on failure. `"server"` — relay binds and fans out to every connected peer; peers connect inward. |
-| `address` | string | *(required)* | `host:port` to connect to (client) or bind (server). |
+| `address` | string | *(required)* | `IP:port` to connect to (client) or bind (server). Host names are not accepted. |
 | `cast_mode` | string | `"unicast"` | `"unicast"`, `"broadcast"`, or `"multicast"`. Broadcast and multicast require `protocol = "udp"`. |
 | `multicast_interface` | string | `"0.0.0.0"` | IPv4 NIC address for multicast. Must be an IP address, not an interface name. |
 | `multicast_interface_index` | integer | `0` | Interface index for IPv6 multicast. |
-| `multicast_ttl` | integer | `16` | TTL for multicast datagrams. |
+| `multicast_ttl` | integer | `16` | TTL for IPv4 multicast datagrams. |
 | `reconnect_delay_ms` | integer | `2000` | Reconnect pause in milliseconds. Only used in `mode = "client"`. |
 | `overflow_policy` | string | `"drop_newest"` | What to do when this destination's internal queue is full. `"drop_newest"` discards the incoming packet and keeps the source running. `"block"` applies back-pressure all the way to the source until the queue drains. Each destination has an independent policy and queue. |
-| `rate_limit` | inline table | *(inherit global)* | Per-destination token-bucket cap on this destination's egress (`bytes_per_second` + `burst_size`, same shape as the top-level `[rate_limit]`). When omitted, the destination shares the global `[rate_limit]` bucket (if any). See [Rate limiting](#rate-limiting). |
+| `rate_limit` | inline table | *(inherit)* | Per-destination token-bucket cap on this destination's egress (`bytes_per_second` + `burst_size`, same shape as the top-level `[rate_limit]`). When omitted, the destination shares its input's `[routes.rate_limit]` bucket, or else the global `[rate_limit]` one (if any). See [Rate limiting](#rate-limiting). |
 | `transforms` | array of tables | *(none)* | Ordered list of per-destination payload transforms. Each entry is a `[[routes.destinations.transforms]]` table with a `type` discriminator and transform-specific fields. See [Transforms](#transforms). |
 
 #### Protocol / mode combinations
@@ -313,7 +320,7 @@ acquisition, so a payload dropped by a transform never consumes tokens.
 
 The design and the rationale for shipping only the transforms listed
 below are recorded in
-[ADR 0002](docs/adr/0002-transform-pipeline.md).
+[ADR 0002](https://github.com/SupremeCommanderHedgehog/nexthop/blob/master/docs/adr/0002-transform-pipeline.md).
 
 ```toml
 [[routes.destinations]]
@@ -501,8 +508,10 @@ queue in its internal channel; when that channel fills, the destination's
 
 The relay checks the config file for changes twice a second, so a save takes effect within
 about a second, whether the file is edited in place or replaced. When a modification is detected the
-following fields take effect immediately **without restarting** any tasks; everything
-else logs a targeted warning naming what needs a restart.
+fields under [Live](#live-no-restart-required) take effect without restarting the
+process. Changes to `channel_capacity`, `max_payload_size` and `health_port` log a
+warning that a restart is needed. A file that is not valid is reported in the log, and
+the relay keeps its current settings.
 
 ### Live (no restart required)
 
@@ -518,10 +527,10 @@ else logs a targeted warning naming what needs a restart.
 | `[[routes.destinations]]` `overflow_policy` | Read by the source fan-out per packet, so the next packet observes the new policy. |
 | `[[routes.destinations]]` `reconnect_delay_ms` | Read by the destination task on each reconnect attempt; takes effect on the next reconnect, not mid-sleep. |
 | Adding a `[[routes.destinations]]` entry | New destination task spawns and joins the fan-out atomically; existing destinations keep running. |
-| Removing a `[[routes.destinations]]` entry | Source stops fanning out to it immediately; the destination task receives a per-task shutdown and drains in-flight messages (up to 5 s). Other destinations are unaffected. |
-| Changing a `[[routes.destinations]]` identity field (`protocol`, `mode`, `address`, `cast_mode`, `multicast_*`) | Treated as a remove of the old destination plus an add of the new one. |
+| Removing a `[[routes.destinations]]` entry | Source stops fanning out to it immediately; its task is told to stop and gets up to 5 s to finish the write in progress. Packets still in its queue may be lost. Other destinations are unaffected. |
+| Changing a `[[routes.destinations]]` identity field (`protocol`, `mode`, `address`, `cast_mode`, `multicast_interface`, `multicast_interface_index`) | Treated as a remove of the old destination plus an add of the new one. |
 | `[[routes.destinations.transforms]]` (whole list, in any order) | Pipelines are built once at spawn and cannot be mutated in place. A transform-list change is treated as an identity change: the destination is removed and respawned with the new pipeline. In-flight payloads queued at the destination are dropped during the swap. |
-| `[[routes.destinations]]` `name` | Cosmetic only; new log lines use the new name on next emission. |
+| `[[routes.destinations]]` `name` | Does not disturb the connection. Queue-overflow and reload messages use the new name at once. `/stats`, `/metrics`, the Monitoring tab and the destination's other log lines keep the old name until it is started again. |
 
 Identity for matching across reloads is `(protocol, mode, address, cast_mode, multicast_interface, multicast_interface_index, transforms)`. Two entries with the same identity are matched and updated in place; otherwise the old is removed and the new is added.
 
@@ -536,6 +545,7 @@ process exits with code 1 as it would at startup.
 |-------|-----|
 | `general.channel_capacity` | Baked into the bounded `mpsc::channel` at construction; would need to recreate every per-destination queue and drain in-flight messages. |
 | `general.max_payload_size` | Used by source read loops to size buffers and validate payloads — a mid-flight change would skew accounting. |
+| `[[routes.destinations]]` `multicast_ttl` | Set on the socket when the destination starts. Restart the relay, or switch the input off and on. |
 | `general.health_port` and `general.health_bind_addr` | Bound once at startup; changing either means listening on a different address, which restart handles cleanly. |
 
 ---
@@ -558,7 +568,8 @@ When `general.health_port` is set, a minimal HTTP server starts on the configure
     "label":               "source(ingest)",
     "route":               "ingest",
     "local_addr":          "0.0.0.0:10000",
-    "peer_addr":           "",
+    "peer_addr":           "(any)",
+    "snapshot_at":         1798387200,
     "uptime_s":            120,
     "rx_bytes":            4096000,
     "tx_bytes":            0,
@@ -575,8 +586,9 @@ When `general.health_port` is set, a minimal HTTP server starts on the configure
   {
     "label":               "dest(tcp-backend)",
     "route":               "ingest",
-    "local_addr":          "",
+    "local_addr":          "(auto)",
     "peer_addr":           "10.0.0.1:20000",
+    "snapshot_at":         1798387200,
     "uptime_s":            120,
     "rx_bytes":            0,
     "tx_bytes":            4096000,
@@ -593,16 +605,24 @@ When `general.health_port` is set, a minimal HTTP server starts on the configure
 ]
 ```
 
-`route` is the input the endpoint belongs to. All counter fields are unsigned 64-bit integers. `tx_bytes` on a destination counts
-bytes successfully written; `rx_bytes` on the source counts bytes read from the wire.
+`label`, `route`, `local_addr` and `peer_addr` are strings; every other field is an
+unsigned 64-bit integer.
+
+- `route` is the input the endpoint belongs to.
+- `local_addr` and `peer_addr` come from the config. In server mode `peer_addr` is
+  `(any)`; in client mode `local_addr` is `(auto)`.
+- `snapshot_at` is when the snapshot was taken, in seconds since the Unix epoch.
+- `rx_bytes` on a source counts bytes read from the wire. `tx_bytes` on a destination
+  counts bytes successfully written.
+- `messages` is counted on destinations only, and is always 0 on a source.
 
 The four `dropped_*` sub-counters partition `dropped` by cause and always sum to
 `dropped`:
 
 | Sub-counter | Increment when |
 |-------------|----------------|
-| `dropped_overflow` | The destination's internal queue was full when a packet arrived. |
-| `dropped_oversize` | A read exceeded `general.max_payload_size`. |
+| `dropped_overflow` | A queue was full when a packet arrived: the destination's own, with `overflow_policy = "drop_newest"`; that of one slow peer of a TCP server destination; or, counted on the source, the receive queue of a UDP source that is waiting for its destinations. |
+| `dropped_oversize` | A UDP datagram exceeded `general.max_payload_size`. |
 | `dropped_validation` | A `[[routes.destinations.transforms]]` stage returned `Drop` (see [Transforms](#transforms)). |
 | `dropped_write_error` | The destination's socket write failed (peer reset, etc.). |
 
@@ -617,7 +637,7 @@ to.
 |--------|------|-------|
 | `nexthop_rx_bytes_total` | counter | Bytes read from the wire by this endpoint. |
 | `nexthop_tx_bytes_total` | counter | Bytes successfully written. |
-| `nexthop_messages_total` | counter | Discrete messages relayed. |
+| `nexthop_messages_total` | counter | Discrete messages relayed. Counted on destinations only. |
 | `nexthop_errors_total` | counter | Total error events. |
 | `nexthop_dropped_total` | counter | Packets dropped (any cause). |
 | `nexthop_dropped_overflow_total` | counter | Subtotal: queue-overflow drops. |
@@ -650,7 +670,7 @@ log_level           = "info"
 stats_interval_secs = 60
 channel_capacity    = 2048
 max_payload_size    = 65535
-health_port         = 9090       # expose /health and /stats on port 9090
+health_port         = 9090       # /health, /stats and /metrics on port 9090
 
 [rate_limit]
 bytes_per_second = 10485760      # 10 MB/s
@@ -700,7 +720,6 @@ mode                      = "client"
 address                   = "[ff02::1]:30001"
 cast_mode                 = "multicast"
 multicast_interface_index = 2             # OS interface index (e.g. from `ip link`)
-multicast_ttl             = 4
 overflow_policy           = "drop_newest"
 
 # A second input, with its own destination and limit.

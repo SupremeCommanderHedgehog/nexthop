@@ -27,43 +27,44 @@ updates (or opens, if it does not yet exist) a single release PR with:
   `Cargo.lock` and `src-tauri/fuzz/Cargo.lock`,
 - a new entry in `.release-please-manifest.json`.
 
-The PR is titled `chore(main): release <version>`. The version is
+The PR is titled `chore(master): release <version>`. The version is
 inferred from commit types (`feat:` → minor, `fix:` → patch,
 `BREAKING CHANGE` → minor while < 1.0, major after).
 
-### 2. Sign the tip commit
-
-The release PR is pushed by the GitHub Actions bot. **The bot commit
-is web-flow signed, not GPG-signed by the maintainer key.** Master
-branch protection requires signed commits, so the PR will not merge
-as-is.
-
-Replace the bot's tip commit with a signed equivalent:
-
-```sh
-gh pr checkout <pr-number>
-git commit -S --amend --no-edit
-git push --force-with-lease
-```
-
-`--amend --no-edit` preserves the bot's message and file contents
-verbatim; only the commit object's signature changes. Wait for CI to
-re-run on the new SHA.
-
-### 3. Review the diff
+### 2. Review the diff
 
 - `CHANGELOG.md` — does the auto-assembled section match what you
-  expect? Reorder or rewrite freely if a commit subject reads badly in
-  release-note context.
+  expect? Step 3 is the chance to reorder or rewrite it.
 - Version files — sanity-check that all three (`src-tauri/Cargo.toml`,
   `Cargo.lock`, `src-tauri/fuzz/Cargo.lock`) moved to the same number.
 - Any other diff lines — release-please occasionally touches its own
   manifest; nothing else should appear.
 
+### 3. Push a commit of your own
+
+The required checks do not start by themselves on the release PR: GitHub
+does not run workflows for branches pushed by the Actions bot. A commit
+of yours starts them. Use it to edit the changelog section for readers,
+which also becomes the text of the GitHub release:
+
+```sh
+gh pr checkout <pr-number>
+# Edit CHANGELOG.md
+git commit -S -am "chore(release): <what the notes now say>"
+git push
+```
+
+If there is nothing to edit, use `git commit -S --allow-empty`. The bot's
+own commit is signed by GitHub and satisfies branch protection, so there
+is no need to amend it.
+
+Do this last. If more commits land on `master`, release-please rebuilds
+the branch and your commit is lost.
+
 ### 4. Merge
 
-Use the **Merge** (not squash, not rebase) strategy to preserve the
-signed tip commit. release-please will reach into `master`'s new
+Use the **Merge** (not squash, not rebase) strategy once CI is green, to
+preserve the signed commits. release-please will reach into `master`'s new
 state on its next run, see the tag it just produced, and start a
 fresh release PR for the next cycle.
 
@@ -85,29 +86,40 @@ on a branch: `gh workflow run release.yml --ref <branch>`.
 
 ## Emergency release
 
-If release-please is broken, GitHub Actions is down, or you need to
-ship a fix without waiting for the bot, the manual flow from before
-the adoption still works:
+If release-please is broken, the version can be bumped by hand. Branch
+protection applies to everyone, so the bump still goes through a pull
+request with green checks:
 
 ```sh
-./scripts/bump-version.ps1 <new-version>
-# Edit CHANGELOG.md by hand: move [Unreleased] entries into a new
-# [<new-version>] - <YYYY-MM-DD> section.
-git -c user.email="…" -c user.signingkey=… add -A
-git commit -S -m "chore(release): <new-version>"
-git tag -s v<new-version> -m "Release <new-version>"
-git push origin master --tags
-gh release create v<new-version> --notes-file <(awk '…')
+git switch -c chore/release-<new-version>
+pwsh scripts/bump-version.ps1 <new-version>
+# Edit CHANGELOG.md by hand: add a [<new-version>] - <YYYY-MM-DD> section.
+# Set .release-please-manifest.json to {".": "<new-version>"}, so that
+# release-please continues from this version.
+git commit -S -am "chore(release): <new-version>"
+git push -u origin HEAD
+gh pr create --fill
 ```
 
-After an emergency release:
+Close the bot's release PR if one is open. Once yours is merged, tag the
+merge commit:
 
-- Update `.release-please-manifest.json` so release-please's next run
-  picks up the new baseline rather than trying to re-bump the same
-  version. The line is `{".": "<new-version>"}`.
-- Commit that change with a `chore(release-please): sync manifest to
-  <new-version>` subject so release-please sees it as a pure manifest
-  update.
+```sh
+git switch master && git pull
+git tag -s v<new-version> -m "Release <new-version>"
+git push origin v<new-version>
+```
+
+The tag starts `release.yml`, which creates the GitHub release and
+attaches the files. Then replace its placeholder text with the changelog
+section, saved to a file:
+
+```sh
+gh release edit v<new-version> --notes-file <file>
+```
+
+If GitHub Actions itself is down, wait: neither the checks nor the
+attested builds can run without it.
 
 ---
 

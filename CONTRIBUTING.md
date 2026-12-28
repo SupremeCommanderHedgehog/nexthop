@@ -19,30 +19,43 @@ Visual Studio C++ Build Tools on Windows.
 
 See the [Building](README.md#building) section in the README.
 
-## Tests must pass
+The crate is in `src-tauri/`, a name left over from the former desktop
+app. Design decisions are recorded in [`docs/adr/`](docs/adr/).
 
-Before opening a pull request, the tests must be green, with and without
-the terminal interface:
+## Checks must pass
+
+Before opening a pull request, these must be green, with and without the
+terminal interface:
 
 ```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --no-default-features --all-targets -- -D warnings
 cargo test --workspace
 cargo test --no-default-features
 ```
 
-CI runs the same checks; PRs with red CI will not be reviewed.
+The [pre-commit hooks](README.md#developing) run the formatting check, the
+first clippy command and a secret scan on each commit.
+
+CI runs the same checks on Linux, and builds and tests on Windows and macOS
+too. It also runs `cargo audit`, `cargo deny`, gitleaks and commitlint. PRs
+with red CI will not be reviewed.
 
 ## Fuzzing
 
 The repo ships two libfuzzer harnesses under `src-tauri/fuzz/`:
 
-- `config_parser` — feeds arbitrary bytes through `toml::from_str` →
+- `config_parser` — feeds arbitrary bytes through `RelayConfig::parse` →
   `RelayConfig::validate`, the highest panic-risk surface in the crate.
 - `source_read` — exercises the UDP source's framing + oversize-drop
   arithmetic against arbitrary byte streams.
 
 The dedicated [`Fuzz` workflow](.github/workflows/fuzz.yml) runs both
-targets on every push to `master` (5 minutes each) and on a nightly
-cron (30 minutes each). Crashes are uploaded as workflow artifacts.
+targets for 5 minutes each on pushes to `master` that touch the source or
+the fuzz crate. It can also be started by hand with a duration of your
+choice. It does not run on pull requests. Crashes are uploaded as workflow
+artifacts.
 
 Running locally requires nightly Rust and `cargo-fuzz`, and works on
 Linux and macOS (libfuzzer's Windows support is patchy):
@@ -61,14 +74,14 @@ contributors can ignore it entirely.
 
 ## Branches and commits
 
-- Branch off `master`. Name branches `feature/<slug>`, `fix/<slug>`, or
-  `chore/<slug>`.
+- Branch off `master`. Name branches `feature/<slug>`, `fix/<slug>`,
+  `docs/<slug>`, or `chore/<slug>`.
 - Keep each commit focused. Rebase to clean up WIP commits before
   opening the PR.
 - Commit message style: [Conventional Commits](https://www.conventionalcommits.org/).
   Subject is `<type>(<scope>): <summary>`, where `<type>` is one of
   `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`,
-  `build`, `ci`, or `chore`. Body is free-form wrapped prose
+  `build`, `ci`, `chore`, or `revert`. Body is free-form wrapped prose
   explaining *why*. Breaking changes use `!` after the type
   (e.g. `feat!:`) or a `BREAKING CHANGE:` footer.
   Rationale and trade-offs live in

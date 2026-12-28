@@ -240,14 +240,12 @@ burst_size       = 131072     # optional: default 131072 (128 KB)
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `bytes_per_second` | integer | *(required)* | Sustained throughput cap in bytes per second. Must be > 0. |
-| `burst_size` | integer | `131072` | Maximum burst the bucket allows above the sustained rate (bytes). Traffic in excess waits until tokens refill. Must be at least as large as the largest payload; see the warning below. |
+| `burst_size` | integer | `131072` | Maximum burst the bucket allows above the sustained rate (bytes). Traffic in excess waits until tokens refill. |
 
-> **Keep `burst_size` at or above the largest payload.** The bucket never holds more
-> than `burst_size` bytes, so a payload larger than that waits forever, and everything
-> behind it in that destination's queue with it. The largest payload is at most
-> `general.max_payload_size`, plus 8 bytes with the `prepend_timestamp` transform. The
-> default burst is large enough for the default payload size. This applies to every
-> rate limit, not only the global one.
+A payload larger than `burst_size` is sent whole once the bucket is full. The excess is
+then paid back before anything else is sent, so the average rate still holds. This
+applies to every rate limit, not only the global one. In 0.9.0 and older, such a payload
+blocked its destination for good.
 
 The rate limiter uses an atomic compare-and-swap token bucket. It is updated live when
 the config is hot-reloaded without restarting the process.
